@@ -25,6 +25,18 @@ function isAdvisorLoopEnabled() {
   return process.env.ENABLE_ADVISOR_LOOP !== 'false';
 }
 
+async function runSchedulerJob(name, user, fn) {
+  try {
+    await fn();
+  } catch (e) {
+    logger.error('scheduler job error:', {
+      job: name,
+      userId: user.id,
+      message: e.message
+    });
+  }
+}
+
 async function getUsersForScheduler() {
   const { data, error } = await supabase
     .from('users')
@@ -40,7 +52,7 @@ async function sendPlannedItemReminders(bot, user) {
   const tz = user.timezone || 'Europe/Moscow';
   const now = new Date();
   const hour = getLocalHour(now, tz);
-  if (hour !== PLANNED_REMINDER_HOUR) return;
+  if (hour < PLANNED_REMINDER_HOUR) return;
 
   const family = await familyProjectService.findFamilyProjectForUser(user.id);
   if (!family || !(family.onboarding_completed || family.family_established_at)) return;
@@ -51,18 +63,26 @@ async function sendPlannedItemReminders(bot, user) {
 
   const currency = family.budget_currency || user.primary_currency || 'RUB';
   for (const event of events) {
-    const { item } = await plannedOccurrenceService.getEventWithItem(event.id);
-    const isIncome = event.item_type === 'income';
-    const title = isIncome ? '📥 Ожидаемый доход' : '📤 Обязательный платёж';
-    const dateLabel = event.scheduled_date === localDate
-      ? 'сегодня'
-      : `запланировано на ${event.scheduled_date}`;
-    await bot.sendMessage(
-      user.id,
-      `${title}\n\n${item.title} — ${formatMoney(item.amount, currency)}\n${dateLabel}\n\nОтметьте, если уже ${isIncome ? 'пришёл' : 'оплачен'}, или перенесите только этот раз.`,
-      { reply_markup: plannedOccurrenceKeyboard(event.id, event.item_type) }
-    );
-    await plannedOccurrenceService.markReminderSent(event.id, user.id, localDate);
+    try {
+      const { item } = await plannedOccurrenceService.getEventWithItem(event.id);
+      const isIncome = event.item_type === 'income';
+      const title = isIncome ? '📥 Ожидаемый доход' : '📤 Обязательный платёж';
+      const dateLabel = event.scheduled_date === localDate
+        ? 'сегодня'
+        : `запланировано на ${event.scheduled_date}`;
+      await bot.sendMessage(
+        user.id,
+        `${title}\n\n${item.title} — ${formatMoney(item.amount, currency)}\n${dateLabel}\n\nОтметьте, если уже ${isIncome ? 'пришёл' : 'оплачен'}, или перенесите только этот раз.`,
+        { reply_markup: plannedOccurrenceKeyboard(event.id, event.item_type) }
+      );
+      await plannedOccurrenceService.markReminderSent(event.id, user.id, localDate);
+    } catch (e) {
+      logger.warn('planned reminder send failed:', {
+        userId: user.id,
+        eventId: event.id,
+        message: e.message
+      });
+    }
   }
 }
 
@@ -435,15 +455,15 @@ function startScheduler(bot) {
     try {
       const users = await getUsersForScheduler();
       for (const user of users) {
-        await sendMonthlyPlanPrompt(bot, user);
-        await sendPlannedItemReminders(bot, user);
-        await sendMorningGreeting(bot, user);
-        await sendDailyInsight(bot, user);
-        await sendAdvisorDaily(bot, user);
-        await sendWeeklySummary(bot, user);
-        await sendAdvisorWeekly(bot, user);
-        await sendMonthlySummary(bot, user);
-        await sendAdvisorMonthly(bot, user);
+        await runSchedulerJob('monthly_plan_prompt', user, () => sendMonthlyPlanPrompt(bot, user));
+        await runSchedulerJob('planned_item_reminders', user, () => sendPlannedItemReminders(bot, user));
+        await runSchedulerJob('morning_greeting', user, () => sendMorningGreeting(bot, user));
+        await runSchedulerJob('daily_insight', user, () => sendDailyInsight(bot, user));
+        await runSchedulerJob('advisor_daily', user, () => sendAdvisorDaily(bot, user));
+        await runSchedulerJob('weekly_summary', user, () => sendWeeklySummary(bot, user));
+        await runSchedulerJob('advisor_weekly', user, () => sendAdvisorWeekly(bot, user));
+        await runSchedulerJob('monthly_summary', user, () => sendMonthlySummary(bot, user));
+        await runSchedulerJob('advisor_monthly', user, () => sendAdvisorMonthly(bot, user));
       }
     } catch (e) {
       logger.error('scheduler tick error:', e);

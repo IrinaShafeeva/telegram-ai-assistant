@@ -4,6 +4,10 @@ const { clampDayOfMonth } = require('../utils/budgetDates');
 
 const FAMILY_KEYWORDS = 'семья, семейный, общак';
 const FAMILY_PROJECT_NAME = 'Семейный бюджет';
+const PLANNED_OCCURRENCE_LOOKBACK_DAYS = Math.max(
+  0,
+  parseInt(process.env.PLANNED_OCCURRENCE_LOOKBACK_DAYS || '7', 10) || 0
+);
 
 function currentPlanMonth(date = new Date()) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
@@ -147,7 +151,7 @@ function isMissingWeeklyGuideSchema(error) {
 function addDays(dateString, days) {
   const date = new Date(`${dateString}T00:00:00`);
   date.setDate(date.getDate() + days);
-  return toDateOnly(date);
+  return toLocalDateOnly(date);
 }
 
 function monthlyDueDate(dateString, dayOfMonth) {
@@ -165,6 +169,46 @@ function nextMonthDueDate(dateString, dayOfMonth) {
   const month = next.getMonth() + 1;
   const day = clampDayOfMonth(year, month, dayOfMonth);
   return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+function monthOrdinal(dateString) {
+  const [year, month] = dateString.slice(0, 7).split('-').map(Number);
+  return year * 12 + month;
+}
+
+function monthAnchorFromOrdinal(ordinal) {
+  const year = Math.floor((ordinal - 1) / 12);
+  const month = ((ordinal - 1) % 12) + 1;
+  return `${year}-${String(month).padStart(2, '0')}-01`;
+}
+
+function itemExistedByDueDate(item, dueDate) {
+  if (!item.created_at) return true;
+  return toDateOnly(item.created_at) <= dueDate;
+}
+
+function buildOccurrenceRows(projectId, items, itemType, startDate, endDate) {
+  const rows = [];
+  const startOrdinal = monthOrdinal(startDate);
+  const endOrdinal = monthOrdinal(endDate);
+
+  for (const item of items) {
+    for (let ordinal = startOrdinal; ordinal <= endOrdinal; ordinal += 1) {
+      const dueDate = monthlyDueDate(monthAnchorFromOrdinal(ordinal), item.day_of_month);
+      if (dueDate < startDate || dueDate > endDate) continue;
+      if (!itemExistedByDueDate(item, dueDate)) continue;
+
+      rows.push({
+        project_id: projectId,
+        item_type: itemType,
+        item_id: item.id,
+        due_date: dueDate,
+        scheduled_date: dueDate
+      });
+    }
+  }
+
+  return rows;
 }
 
 const familyProjectService = {
@@ -821,36 +865,23 @@ const weeklyCategoryGuideService = {
 const plannedOccurrenceService = {
   async ensureForDate(projectId, date = new Date()) {
     const dateString = toDateOnly(date);
+    return this.ensureForRange(projectId, dateString, dateString);
+  },
+
+  async ensureForRange(projectId, startDate, endDate = new Date()) {
+    const startDateString = toDateOnly(startDate);
+    const endDateString = toDateOnly(endDate);
+    if (startDateString > endDateString) return [];
+
     const [payments, incomes] = await Promise.all([
       plannedPaymentService.list(projectId),
       plannedIncomeService.list(projectId)
     ]);
 
-    const rows = [];
-    for (const payment of payments) {
-      const dueDate = monthlyDueDate(dateString, payment.day_of_month);
-      if (dueDate === dateString) {
-        rows.push({
-          project_id: projectId,
-          item_type: 'payment',
-          item_id: payment.id,
-          due_date: dueDate,
-          scheduled_date: dueDate
-        });
-      }
-    }
-    for (const income of incomes) {
-      const dueDate = monthlyDueDate(dateString, income.day_of_month);
-      if (dueDate === dateString) {
-        rows.push({
-          project_id: projectId,
-          item_type: 'income',
-          item_id: income.id,
-          due_date: dueDate,
-          scheduled_date: dueDate
-        });
-      }
-    }
+    const rows = [
+      ...buildOccurrenceRows(projectId, payments, 'payment', startDateString, endDateString),
+      ...buildOccurrenceRows(projectId, incomes, 'income', startDateString, endDateString)
+    ];
 
     if (rows.length === 0) return [];
     const { error } = await supabase
@@ -862,7 +893,8 @@ const plannedOccurrenceService = {
 
   async listDueForUser(projectId, userId, date = new Date()) {
     const dateString = toDateOnly(date);
-    await this.ensureForDate(projectId, dateString);
+    const startDateString = addDays(dateString, -PLANNED_OCCURRENCE_LOOKBACK_DAYS);
+    await this.ensureForRange(projectId, startDateString, dateString);
 
     const { data: events, error } = await supabase
       .from('planned_item_events')
