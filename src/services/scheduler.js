@@ -21,17 +21,67 @@ const PLANNED_REMINDER_HOUR = 9;
 const INSIGHT_HOUR = 10;
 const SUMMARY_HOUR = 11;
 
+// Все задания привязаны к целому часу, поэтому опрашивать базу раз в минуту
+// незачем: тик раз в 5 минут даёт ту же точность при 12x меньшем трафике.
+const TICK_MS = Math.max(
+  60 * 1000,
+  parseInt(process.env.SCHEDULER_TICK_MS || '', 10) || 5 * 60 * 1000
+);
+
+// Планировщику от проекта нужны только эти поля. select('*') тянул бы всю
+// строку проекта на каждой проверке.
+const SCHEDULER_PROJECT_FIELDS =
+  'id, owner_id, budget_currency, is_family_budget, is_active, onboarding_completed, family_established_at';
+
+// Напоминания по плану достаточно проверять раз в час, а не на каждом тике:
+// события на день генерируются один раз.
+const plannedCheckMarks = new Map();
+
 function isAdvisorLoopEnabled() {
   return process.env.ENABLE_ADVISOR_LOOP !== 'false';
 }
 
-async function runSchedulerJob(name, user, fn) {
+/**
+ * Контекст одного тика для одного пользователя.
+ *
+ * Время считается один раз, а семейный проект подгружается лениво и не более
+ * одного раза за тик — раньше каждое задание дёргало его заново.
+ */
+function buildUserContext(user, now = new Date()) {
+  const tz = user.timezone || 'Europe/Moscow';
+  const localDate = getLocalDateString(now, tz);
+  let familyPromise = null;
+
+  return {
+    user,
+    tz,
+    now,
+    localDate,
+    hour: getLocalHour(now, tz),
+    dayOfMonth: parseInt(localDate.split('-')[2], 10),
+    weekday: new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'short' }).format(now),
+    monthKey: currentPlanMonth(now),
+    family() {
+      if (!familyPromise) {
+        familyPromise = familyProjectService.findFamilyProjectForUser(user.id, SCHEDULER_PROJECT_FIELDS);
+      }
+      return familyPromise;
+    },
+    async readyFamily() {
+      const family = await this.family();
+      if (!family) return null;
+      return family.onboarding_completed || family.family_established_at ? family : null;
+    }
+  };
+}
+
+async function runSchedulerJob(name, ctx, fn) {
   try {
     await fn();
   } catch (e) {
     logger.error('scheduler job error:', {
       job: name,
-      userId: user.id,
+      userId: ctx.user.id,
       message: e.message
     });
   }
@@ -48,37 +98,41 @@ async function getUsersForScheduler() {
   return data || [];
 }
 
-async function sendPlannedItemReminders(bot, user) {
-  const tz = user.timezone || 'Europe/Moscow';
-  const now = new Date();
-  const hour = getLocalHour(now, tz);
-  if (hour < PLANNED_REMINDER_HOUR) return;
+function shouldCheckPlannedItems(ctx) {
+  const mark = `${ctx.localDate}:${ctx.hour}`;
+  if (plannedCheckMarks.get(ctx.user.id) === mark) return false;
+  plannedCheckMarks.set(ctx.user.id, mark);
+  return true;
+}
 
-  const family = await familyProjectService.findFamilyProjectForUser(user.id);
-  if (!family || !(family.onboarding_completed || family.family_established_at)) return;
+async function sendPlannedItemReminders(bot, ctx) {
+  if (ctx.hour < PLANNED_REMINDER_HOUR) return;
+  if (!shouldCheckPlannedItems(ctx)) return;
 
-  const localDate = getLocalDateString(now, tz);
-  const events = await plannedOccurrenceService.listDueForUser(family.id, user.id, localDate);
+  const family = await ctx.readyFamily();
+  if (!family) return;
+
+  const events = await plannedOccurrenceService.listDueForUser(family.id, ctx.user.id, ctx.localDate);
   if (!events.length) return;
 
-  const currency = family.budget_currency || user.primary_currency || 'RUB';
+  const currency = family.budget_currency || ctx.user.primary_currency || 'RUB';
   for (const event of events) {
     try {
       const { item } = await plannedOccurrenceService.getEventWithItem(event.id);
       const isIncome = event.item_type === 'income';
       const title = isIncome ? '📥 Ожидаемый доход' : '📤 Обязательный платёж';
-      const dateLabel = event.scheduled_date === localDate
+      const dateLabel = event.scheduled_date === ctx.localDate
         ? 'сегодня'
         : `запланировано на ${event.scheduled_date}`;
       await bot.sendMessage(
-        user.id,
+        ctx.user.id,
         `${title}\n\n${item.title} — ${formatMoney(item.amount, currency)}\n${dateLabel}\n\nОтметьте, если уже ${isIncome ? 'пришёл' : 'оплачен'}, или перенесите только этот раз.`,
         { reply_markup: plannedOccurrenceKeyboard(event.id, event.item_type) }
       );
-      await plannedOccurrenceService.markReminderSent(event.id, user.id, localDate);
+      await plannedOccurrenceService.markReminderSent(event.id, ctx.user.id, ctx.localDate);
     } catch (e) {
       logger.warn('planned reminder send failed:', {
-        userId: user.id,
+        userId: ctx.user.id,
         eventId: event.id,
         message: e.message
       });
@@ -122,11 +176,6 @@ function pickEncouragement(balance) {
   if (balance > 0) return 'Хороший запас. Можно спокойно выбрать, куда его направить: подушка, долг или цель.';
   if (balance === 0) return 'Неделя сошлась почти в ноль. Это тоже контроль, не провал.';
   return 'Есть минус, но он уже виден, а значит им можно управлять. Один аккуратный шаг дальше поможет.';
-}
-
-async function hasFamilyLoop(userId) {
-  const family = await familyProjectService.findFamilyProjectForUser(userId);
-  return !!(family && (family.onboarding_completed || family.family_established_at));
 }
 
 function buildAdvisorFocus(summary) {
@@ -253,71 +302,54 @@ async function buildPeriodSummary(project, bounds, label) {
   );
 }
 
-async function sendWeeklySummary(bot, user) {
-  const tz = user.timezone || 'Europe/Moscow';
-  const now = new Date();
-  const localDate = getLocalDateString(now, tz);
-  if (user.last_weekly_summary_sent_date === localDate) return;
-  if (getLocalHour(now, tz) !== SUMMARY_HOUR) return;
+async function sendWeeklySummary(bot, ctx) {
+  if (ctx.hour !== SUMMARY_HOUR) return;
+  if (ctx.weekday !== 'Mon') return;
+  if (ctx.user.last_weekly_summary_sent_date === ctx.localDate) return;
 
-  const localDay = new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'short' }).format(now);
-  if (localDay !== 'Mon') return;
+  const family = await ctx.readyFamily();
+  if (!family) return;
 
-  const family = await familyProjectService.findFamilyProjectForUser(user.id);
-  if (!family || !(family.onboarding_completed || family.family_established_at)) return;
-
-  const text = await buildWeeklySummary(family, now);
-  await bot.sendMessage(user.id, text, {
+  const text = await buildWeeklySummary(family, ctx.now);
+  await bot.sendMessage(ctx.user.id, text, {
     parse_mode: 'Markdown',
     reply_markup: { inline_keyboard: [[{ text: '📊 Реальность месяца', callback_data: 'fb:reality' }]] }
   });
-  await userService.update(user.id, { last_weekly_summary_sent_date: localDate });
-  user.last_weekly_summary_sent_date = localDate;
+  await userService.update(ctx.user.id, { last_weekly_summary_sent_date: ctx.localDate });
+  ctx.user.last_weekly_summary_sent_date = ctx.localDate;
 }
 
-async function sendMonthlySummary(bot, user) {
-  const tz = user.timezone || 'Europe/Moscow';
-  const now = new Date();
-  const localDate = getLocalDateString(now, tz);
-  const dayOfMonth = parseInt(localDate.split('-')[2], 10);
-  if (dayOfMonth !== 1) return;
-  if (getLocalHour(now, tz) !== SUMMARY_HOUR) return;
+async function sendMonthlySummary(bot, ctx) {
+  if (ctx.dayOfMonth !== 1) return;
+  if (ctx.hour !== SUMMARY_HOUR) return;
+  if (ctx.user.last_monthly_summary_sent_month === ctx.monthKey) return;
 
-  const monthKey = currentPlanMonth(now);
-  if (user.last_monthly_summary_sent_month === monthKey) return;
+  const family = await ctx.readyFamily();
+  if (!family) return;
 
-  const family = await familyProjectService.findFamilyProjectForUser(user.id);
-  if (!family || !(family.onboarding_completed || family.family_established_at)) return;
-
-  const text = await buildPeriodSummary(family, previousMonthBounds(now), 'Сводка за прошлый месяц');
-  await bot.sendMessage(user.id, text, {
+  const text = await buildPeriodSummary(family, previousMonthBounds(ctx.now), 'Сводка за прошлый месяц');
+  await bot.sendMessage(ctx.user.id, text, {
     parse_mode: 'Markdown',
     reply_markup: monthlyReviewKeyboard()
   });
-  await userService.update(user.id, { last_monthly_summary_sent_month: monthKey });
-  user.last_monthly_summary_sent_month = monthKey;
+  await userService.update(ctx.user.id, { last_monthly_summary_sent_month: ctx.monthKey });
+  ctx.user.last_monthly_summary_sent_month = ctx.monthKey;
 }
 
-async function sendMorningGreeting(bot, user) {
-  const tz = user.timezone || 'Europe/Moscow';
-  const now = new Date();
-  const localDate = getLocalDateString(now, tz);
-  if (user.last_morning_sent_date === localDate) return;
+async function sendMorningGreeting(bot, ctx) {
+  if (ctx.hour !== MORNING_HOUR) return;
+  if (ctx.user.last_morning_sent_date === ctx.localDate) return;
 
-  const family = await familyProjectService.findFamilyProjectForUser(user.id);
-  if (!family || !(family.onboarding_completed || family.family_established_at)) return;
+  const family = await ctx.readyFamily();
+  if (!family) return;
 
-  const hour = getLocalHour(now, tz);
-  if (hour !== MORNING_HOUR) return;
-
-  const dayOfMonth = parseInt(localDate.split('-')[2], 10);
-  if (dayOfMonth <= MONTHLY_PLAN_DAY_MAX) {
-    const state = await familyMemberStateService.get(family.id, user.id);
-    if (state?.last_monthly_prompt_month === currentPlanMonth(now)) return;
+  if (ctx.dayOfMonth <= MONTHLY_PLAN_DAY_MAX) {
+    const state = await familyMemberStateService.get(family.id, ctx.user.id);
+    if (state?.last_monthly_prompt_month === ctx.monthKey) return;
   }
 
   await bot.sendMessage(
-    user.id,
+    ctx.user.id,
     'Доброе утро! ☀️ Новый день — посмотрим, как дела с деньгами?',
     {
       reply_markup: {
@@ -325,33 +357,25 @@ async function sendMorningGreeting(bot, user) {
       }
     }
   );
-  await userService.update(user.id, { last_morning_sent_date: localDate });
-  user.last_morning_sent_date = localDate;
+  await userService.update(ctx.user.id, { last_morning_sent_date: ctx.localDate });
+  ctx.user.last_morning_sent_date = ctx.localDate;
 }
 
-async function sendMonthlyPlanPrompt(bot, user) {
-  const family = await familyProjectService.findFamilyProjectForUser(user.id);
-  const planReady = family && (family.onboarding_completed || family.family_established_at);
-  if (!planReady) return;
+async function sendMonthlyPlanPrompt(bot, ctx) {
+  if (ctx.dayOfMonth > MONTHLY_PLAN_DAY_MAX) return;
+  if (ctx.hour !== MONTHLY_PLAN_HOUR) return;
 
-  const should = await familyMemberStateService.shouldSendMonthlyPrompt(family.id, user.id);
+  const family = await ctx.readyFamily();
+  if (!family) return;
+
+  const should = await familyMemberStateService.shouldSendMonthlyPrompt(family.id, ctx.user.id);
   if (!should) return;
 
-  const tz = user.timezone || 'Europe/Moscow';
-  const now = new Date();
-  const localDate = getLocalDateString(now, tz);
-  const dayOfMonth = parseInt(localDate.split('-')[2], 10);
-  if (dayOfMonth > MONTHLY_PLAN_DAY_MAX) return;
+  const monthLabel = formatPlanMonthLabel(ctx.monthKey);
 
-  const hour = getLocalHour(now, tz);
-  if (hour !== MONTHLY_PLAN_HOUR) return;
-
-  const monthKey = currentPlanMonth(now);
-  const monthLabel = formatPlanMonthLabel(monthKey);
-
-  await familyMemberStateService.markMonthlyPromptSent(family.id, user.id);
+  await familyMemberStateService.markMonthlyPromptSent(family.id, ctx.user.id);
   await bot.sendMessage(
-    user.id,
+    ctx.user.id,
     `📅 *Начало месяца — ${monthLabel}*\n\n` +
       `Простройте план на месяц вместе с партнёром: платежи, доходы, долги.\n\n` +
       `Нажмите кнопку ниже — пройдёте опросник или отредактируете текущие списки. ` +
@@ -360,119 +384,103 @@ async function sendMonthlyPlanPrompt(bot, user) {
   );
 }
 
-async function sendDailyInsight(bot, user) {
+async function sendDailyInsight(bot, ctx) {
   if (process.env.ENABLE_DAILY_INSIGHT === 'false') return;
+  if (ctx.hour !== INSIGHT_HOUR) return;
+  if (ctx.user.last_insight_sent_date === ctx.localDate) return;
 
-  const tz = user.timezone || 'Europe/Moscow';
-  const now = new Date();
-  const localDate = getLocalDateString(now, tz);
-  if (user.last_insight_sent_date === localDate) return;
-
-  const family = await familyProjectService.findFamilyProjectForUser(user.id);
+  const family = await ctx.family();
   if (!family || !family.onboarding_completed) return;
-
-  const hour = getLocalHour(now, tz);
-  if (hour !== INSIGHT_HOUR) return;
 
   const text = await generateDailyInsightText(family);
   if (!text) return;
 
-  await bot.sendMessage(user.id, `💡 ${text}`, {
+  await bot.sendMessage(ctx.user.id, `💡 ${text}`, {
     reply_markup: {
       inline_keyboard: [[{ text: '📊 Реальность месяца', callback_data: 'fb:reality' }]]
     }
   });
-  await userService.update(user.id, { last_insight_sent_date: localDate });
-  user.last_insight_sent_date = localDate;
+  await userService.update(ctx.user.id, { last_insight_sent_date: ctx.localDate });
+  ctx.user.last_insight_sent_date = ctx.localDate;
 }
 
-async function sendAdvisorDaily(bot, user) {
+async function sendAdvisorDaily(bot, ctx) {
   if (!isAdvisorLoopEnabled()) return;
+  if (ctx.hour !== INSIGHT_HOUR) return;
+  if (ctx.user.last_insight_sent_date === ctx.localDate) return;
+  if (await ctx.readyFamily()) return;
 
-  const tz = user.timezone || 'Europe/Moscow';
-  const now = new Date();
-  const localDate = getLocalDateString(now, tz);
-  if (user.last_insight_sent_date === localDate) return;
-  if (getLocalHour(now, tz) !== INSIGHT_HOUR) return;
-  if (await hasFamilyLoop(user.id)) return;
-
-  const text = await buildAdvisorSummaryText(user.id, 'this_month', '💡 Финансовый чек-ин');
+  const text = await buildAdvisorSummaryText(ctx.user.id, 'this_month', '💡 Финансовый чек-ин');
   if (!text) return;
 
-  await bot.sendMessage(user.id, text);
-  await userService.update(user.id, { last_insight_sent_date: localDate });
-  user.last_insight_sent_date = localDate;
+  await bot.sendMessage(ctx.user.id, text);
+  await userService.update(ctx.user.id, { last_insight_sent_date: ctx.localDate });
+  ctx.user.last_insight_sent_date = ctx.localDate;
 }
 
-async function sendAdvisorWeekly(bot, user) {
+async function sendAdvisorWeekly(bot, ctx) {
   if (!isAdvisorLoopEnabled()) return;
+  if (ctx.hour !== SUMMARY_HOUR) return;
+  if (ctx.weekday !== 'Mon') return;
+  if (ctx.user.last_weekly_summary_sent_date === ctx.localDate) return;
+  if (await ctx.readyFamily()) return;
 
-  const tz = user.timezone || 'Europe/Moscow';
-  const now = new Date();
-  const localDate = getLocalDateString(now, tz);
-  if (user.last_weekly_summary_sent_date === localDate) return;
-  if (getLocalHour(now, tz) !== SUMMARY_HOUR) return;
-
-  const localDay = new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'short' }).format(now);
-  if (localDay !== 'Mon') return;
-  if (await hasFamilyLoop(user.id)) return;
-
-  const text = await buildAdvisorSummaryText(user.id, 'last_week', '📊 Итоги прошлой недели');
+  const text = await buildAdvisorSummaryText(ctx.user.id, 'last_week', '📊 Итоги прошлой недели');
   if (!text) return;
 
-  await bot.sendMessage(user.id, text);
-  await userService.update(user.id, { last_weekly_summary_sent_date: localDate });
-  user.last_weekly_summary_sent_date = localDate;
+  await bot.sendMessage(ctx.user.id, text);
+  await userService.update(ctx.user.id, { last_weekly_summary_sent_date: ctx.localDate });
+  ctx.user.last_weekly_summary_sent_date = ctx.localDate;
 }
 
-async function sendAdvisorMonthly(bot, user) {
+async function sendAdvisorMonthly(bot, ctx) {
   if (!isAdvisorLoopEnabled()) return;
+  if (ctx.dayOfMonth !== 1) return;
+  if (ctx.hour !== SUMMARY_HOUR) return;
+  if (ctx.user.last_monthly_summary_sent_month === ctx.monthKey) return;
+  if (await ctx.readyFamily()) return;
 
-  const tz = user.timezone || 'Europe/Moscow';
-  const now = new Date();
-  const localDate = getLocalDateString(now, tz);
-  const dayOfMonth = parseInt(localDate.split('-')[2], 10);
-  if (dayOfMonth !== 1) return;
-  if (getLocalHour(now, tz) !== SUMMARY_HOUR) return;
-
-  const monthKey = currentPlanMonth(now);
-  if (user.last_monthly_summary_sent_month === monthKey) return;
-  if (await hasFamilyLoop(user.id)) return;
-
-  const text = await buildAdvisorSummaryText(user.id, 'last_month', '📊 Итоги прошлого месяца');
+  const text = await buildAdvisorSummaryText(ctx.user.id, 'last_month', '📊 Итоги прошлого месяца');
   if (!text) return;
 
-  await bot.sendMessage(user.id, text);
-  await userService.update(user.id, { last_monthly_summary_sent_month: monthKey });
-  user.last_monthly_summary_sent_month = monthKey;
+  await bot.sendMessage(ctx.user.id, text);
+  await userService.update(ctx.user.id, { last_monthly_summary_sent_month: ctx.monthKey });
+  ctx.user.last_monthly_summary_sent_month = ctx.monthKey;
+}
+
+async function runTick(bot) {
+  const users = await getUsersForScheduler();
+  const now = new Date();
+  for (const user of users) {
+    const ctx = buildUserContext(user, now);
+    await runSchedulerJob('monthly_plan_prompt', ctx, () => sendMonthlyPlanPrompt(bot, ctx));
+    await runSchedulerJob('planned_item_reminders', ctx, () => sendPlannedItemReminders(bot, ctx));
+    await runSchedulerJob('morning_greeting', ctx, () => sendMorningGreeting(bot, ctx));
+    await runSchedulerJob('daily_insight', ctx, () => sendDailyInsight(bot, ctx));
+    await runSchedulerJob('advisor_daily', ctx, () => sendAdvisorDaily(bot, ctx));
+    await runSchedulerJob('weekly_summary', ctx, () => sendWeeklySummary(bot, ctx));
+    await runSchedulerJob('advisor_weekly', ctx, () => sendAdvisorWeekly(bot, ctx));
+    await runSchedulerJob('monthly_summary', ctx, () => sendMonthlySummary(bot, ctx));
+    await runSchedulerJob('advisor_monthly', ctx, () => sendAdvisorMonthly(bot, ctx));
+  }
 }
 
 function startScheduler(bot) {
   logger.info(
-    'Family budget scheduler started (monthly plan/reminders 09:00, insight 10:00, summaries 11:00 local)'
+    `Family budget scheduler started (tick ${Math.round(TICK_MS / 1000)}s; monthly plan/reminders 09:00, insight 10:00, summaries 11:00 local)`
   );
   setInterval(async () => {
     try {
-      const users = await getUsersForScheduler();
-      for (const user of users) {
-        await runSchedulerJob('monthly_plan_prompt', user, () => sendMonthlyPlanPrompt(bot, user));
-        await runSchedulerJob('planned_item_reminders', user, () => sendPlannedItemReminders(bot, user));
-        await runSchedulerJob('morning_greeting', user, () => sendMorningGreeting(bot, user));
-        await runSchedulerJob('daily_insight', user, () => sendDailyInsight(bot, user));
-        await runSchedulerJob('advisor_daily', user, () => sendAdvisorDaily(bot, user));
-        await runSchedulerJob('weekly_summary', user, () => sendWeeklySummary(bot, user));
-        await runSchedulerJob('advisor_weekly', user, () => sendAdvisorWeekly(bot, user));
-        await runSchedulerJob('monthly_summary', user, () => sendMonthlySummary(bot, user));
-        await runSchedulerJob('advisor_monthly', user, () => sendAdvisorMonthly(bot, user));
-      }
+      await runTick(bot);
     } catch (e) {
       logger.error('scheduler tick error:', e);
     }
-  }, 60 * 1000);
+  }, TICK_MS);
 }
 
 module.exports = {
   startScheduler,
+  buildUserContext,
   sendMorningGreeting,
   sendMonthlyPlanPrompt,
   sendDailyInsight,

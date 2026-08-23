@@ -9,6 +9,22 @@ const PLANNED_OCCURRENCE_LOOKBACK_DAYS = Math.max(
   parseInt(process.env.PLANNED_OCCURRENCE_LOOKBACK_DAYS || '7', 10) || 0
 );
 
+// Окна событий по плану зависят только от списков платежей/доходов и от даты,
+// поэтому их достаточно генерировать один раз в сутки на проект, а не на
+// каждой проверке напоминаний. Ключ содержит дату, так что новый день сам
+// сбрасывает запись; правки планов сбрасывают её явно.
+const occurrenceEnsureMarks = new Map();
+
+function invalidateOccurrenceCache(projectId) {
+  if (!projectId) {
+    occurrenceEnsureMarks.clear();
+    return;
+  }
+  for (const key of occurrenceEnsureMarks.keys()) {
+    if (key.startsWith(`${projectId}:`)) occurrenceEnsureMarks.delete(key);
+  }
+}
+
 function currentPlanMonth(date = new Date()) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
 }
@@ -212,10 +228,10 @@ function buildOccurrenceRows(projectId, items, itemType, startDate, endDate) {
 }
 
 const familyProjectService = {
-  async findOwnedFamilyProject(userId) {
+  async findOwnedFamilyProject(userId, columns = '*') {
     const { data, error } = await supabase
       .from('projects')
-      .select('*')
+      .select(columns)
       .eq('owner_id', userId)
       .eq('is_family_budget', true)
       .eq('is_active', true)
@@ -229,10 +245,10 @@ const familyProjectService = {
   /**
    * Единственный «победивший» семейный проект — кто первым завершил опросник.
    */
-  async findCanonicalFamilyProject() {
+  async findCanonicalFamilyProject(columns = '*') {
     let { data, error } = await supabase
       .from('projects')
-      .select('*')
+      .select(columns)
       .eq('is_family_budget', true)
       .eq('is_active', true)
       .not('family_established_at', 'is', null)
@@ -244,7 +260,7 @@ const familyProjectService = {
 
     ({ data, error } = await supabase
       .from('projects')
-      .select('*')
+      .select(columns)
       .eq('is_family_budget', true)
       .eq('onboarding_completed', true)
       .eq('is_active', true)
@@ -255,22 +271,45 @@ const familyProjectService = {
     return data;
   },
 
-  async findFamilyProjectForUser(userId) {
-    const canonical = await this.findCanonicalFamilyProject();
+  /**
+   * Роль пользователя в уже загруженном проекте.
+   *
+   * projectService.hasAccess() перезапрашивает сам проект, чтобы сверить
+   * владельца, — здесь строка проекта уже на руках, поэтому хватает одного
+   * запроса в project_members (а владельцу — ни одного).
+   */
+  async roleInLoadedProject(project, userId) {
+    if (!project) return null;
+    if (project.owner_id === userId) return 'owner';
+
+    const { data, error } = await supabase
+      .from('project_members')
+      .select('role')
+      .eq('project_id', project.id)
+      .eq('user_id', userId)
+      .maybeSingle();
+    if (error && error.code !== 'PGRST116') throw error;
+    return data ? (data.role || 'editor') : null;
+  },
+
+  async findFamilyProjectForUser(userId, columns = '*') {
+    const canonical = await this.findCanonicalFamilyProject(columns);
     if (canonical) {
-      const access = await projectService.hasAccess(canonical.id, userId);
-      if (access.access) {
-        const role = canonical.owner_id === userId ? 'owner' : (access.role || 'editor');
-        return { ...canonical, user_role: role };
-      }
+      const role = await this.roleInLoadedProject(canonical, userId);
+      if (role) return { ...canonical, user_role: role };
     }
 
-    const owned = await this.findOwnedFamilyProject(userId);
+    const owned = await this.findOwnedFamilyProject(userId, columns);
     if (owned) return { ...owned, user_role: 'owner' };
 
+    // is_family_budget нужен для фильтра ниже, поэтому добавляем его к любому
+    // урезанному списку колонок.
+    const embedColumns = columns === '*' || /\bis_family_budget\b/.test(columns)
+      ? columns
+      : `${columns}, is_family_budget`;
     const { data: memberships, error } = await supabase
       .from('project_members')
-      .select('project_id, role, project:projects(*)')
+      .select(`project_id, role, project:projects(${embedColumns})`)
       .eq('user_id', userId);
     if (error) throw error;
     const row = (memberships || []).find((m) => m.project?.is_family_budget);
@@ -279,12 +318,12 @@ const familyProjectService = {
   },
 
   async canCreateFamilyProject(userId) {
-    const canonical = await this.findCanonicalFamilyProject();
+    const canonical = await this.findCanonicalFamilyProject('id, owner_id');
     if (canonical) {
-      const access = await projectService.hasAccess(canonical.id, userId);
-      if (access.access) return false;
+      const role = await this.roleInLoadedProject(canonical, userId);
+      if (role) return false;
     }
-    const owned = await this.findOwnedFamilyProject(userId);
+    const owned = await this.findOwnedFamilyProject(userId, 'id');
     return !owned;
   },
 
@@ -450,6 +489,7 @@ const plannedPaymentService = {
     const payload = { ...row, created_by: userId, updated_by: userId };
     const { data, error } = await supabase.from('planned_payments').insert(payload).select().single();
     if (error) throw error;
+    invalidateOccurrenceCache(row.project_id);
     await logChangelog({
       projectId: row.project_id,
       userId,
@@ -471,6 +511,7 @@ const plannedPaymentService = {
       .select()
       .single();
     if (error) throw error;
+    invalidateOccurrenceCache(projectId);
     await logChangelog({
       projectId,
       userId,
@@ -488,6 +529,7 @@ const plannedPaymentService = {
     const { data: old } = await supabase.from('planned_payments').select('*').eq('id', id).single();
     const { error } = await supabase.from('planned_payments').delete().eq('id', id);
     if (error) throw error;
+    invalidateOccurrenceCache(projectId);
     await logChangelog({
       projectId,
       userId,
@@ -516,6 +558,7 @@ const plannedIncomeService = {
     const payload = { ...row, created_by: userId, updated_by: userId };
     const { data, error } = await supabase.from('planned_incomes').insert(payload).select().single();
     if (error) throw error;
+    invalidateOccurrenceCache(row.project_id);
     await logChangelog({
       projectId: row.project_id,
       userId,
@@ -537,6 +580,7 @@ const plannedIncomeService = {
       .select()
       .single();
     if (error) throw error;
+    invalidateOccurrenceCache(projectId);
     await logChangelog({
       projectId,
       userId,
@@ -554,6 +598,7 @@ const plannedIncomeService = {
     const { data: old } = await supabase.from('planned_incomes').select('*').eq('id', id).single();
     const { error } = await supabase.from('planned_incomes').delete().eq('id', id);
     if (error) throw error;
+    invalidateOccurrenceCache(projectId);
     await logChangelog({
       projectId,
       userId,
@@ -891,33 +936,49 @@ const plannedOccurrenceService = {
     return rows;
   },
 
+  /**
+   * То же, что ensureForRange, но не чаще одного раза в сутки на проект и
+   * диапазон. Сбрасывается при любой правке планов.
+   */
+  async ensureForRangeOncePerDay(projectId, startDate, endDate) {
+    const key = `${projectId}:${toDateOnly(startDate)}:${toDateOnly(endDate)}`;
+    if (occurrenceEnsureMarks.has(key)) return [];
+    const rows = await this.ensureForRange(projectId, startDate, endDate);
+    // Ключи вчерашних диапазонов больше не понадобятся — чистим, чтобы карта
+    // не росла бесконечно.
+    invalidateOccurrenceCache(projectId);
+    occurrenceEnsureMarks.set(key, true);
+    return rows;
+  },
+
   async listDueForUser(projectId, userId, date = new Date()) {
     const dateString = toDateOnly(date);
     const startDateString = addDays(dateString, -PLANNED_OCCURRENCE_LOOKBACK_DAYS);
-    await this.ensureForRange(projectId, startDateString, dateString);
+    await this.ensureForRangeOncePerDay(projectId, startDateString, dateString);
 
     const { data: events, error } = await supabase
       .from('planned_item_events')
-      .select('*')
+      .select('id, item_type, item_id, due_date, scheduled_date, status')
       .eq('project_id', projectId)
       .in('status', ['pending', 'postponed'])
+      .gte('scheduled_date', startDateString)
       .lte('scheduled_date', dateString)
       .order('scheduled_date', { ascending: true });
     if (error) throw error;
+    if (!events || events.length === 0) return [];
 
-    const due = [];
-    for (const event of events || []) {
-      const { data: reminder, error: reminderError } = await supabase
-        .from('planned_item_event_reminders')
-        .select('id')
-        .eq('event_id', event.id)
-        .eq('user_id', userId)
-        .eq('reminder_date', dateString)
-        .maybeSingle();
-      if (reminderError && reminderError.code !== 'PGRST116') throw reminderError;
-      if (!reminder) due.push(event);
-    }
-    return due;
+    // Раньше здесь был запрос на каждое событие. Одного запроса со списком id
+    // достаточно: напоминаний за день не больше, чем событий.
+    const { data: reminders, error: reminderError } = await supabase
+      .from('planned_item_event_reminders')
+      .select('event_id')
+      .eq('user_id', userId)
+      .eq('reminder_date', dateString)
+      .in('event_id', events.map((event) => event.id));
+    if (reminderError && reminderError.code !== 'PGRST116') throw reminderError;
+
+    const notified = new Set((reminders || []).map((row) => row.event_id));
+    return events.filter((event) => !notified.has(event.id));
   },
 
   async markReminderSent(eventId, userId, date = new Date()) {
@@ -1105,6 +1166,7 @@ module.exports = {
   floatingIncomeService,
   weeklyCategoryGuideService,
   plannedOccurrenceService,
+  invalidateOccurrenceCache,
   changelogService,
   logChangelog,
   notifyPartners,
