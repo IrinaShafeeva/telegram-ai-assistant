@@ -16,6 +16,7 @@ const {
 const { getBot } = require('../../utils/bot');
 const logger = require('../../utils/logger');
 const learningService = require('../../services/learning');
+const { isAgentEnabled } = require('../../agent');
 const { generateShortId } = require('../../utils/shortId');
 const { classifyIntent } = require('../../utils/intentClassifier');
 const {
@@ -104,6 +105,18 @@ async function handleVoice(msg) {
         message_id: processingMessage.message_id
       });
       return;
+    }
+
+    // Путь агента для голоса: та же логика, что и для текста.
+    if (isAgentEnabled()) {
+      const { handleWithAgent } = require('./agentFlow');
+      const handled = await handleWithAgent(msg, {
+        text: transcription,
+        inputKind: 'voice',
+        messageId: processingMessage.message_id
+      });
+      if (handled) return;
+      logger.warn('🤖 Агент не справился с голосом, откатываюсь на старый разбор');
     }
 
     // Get user context for AI transaction parsing

@@ -7,6 +7,10 @@
 const assert = require('assert');
 const taxonomy = require('../src/config/taxonomy');
 const resolve = require('../src/utils/resolveTransaction');
+const agentTools = require('../src/agent/tools');
+const { applyRules } = require('../src/agent/rules');
+const { decideConfirmation } = require('../src/agent/confidence');
+const { buildSystemPrompt } = require('../src/agent/prompt');
 
 let passed = 0;
 let failed = 0;
@@ -160,6 +164,160 @@ group('Выбор категории', () => {
   test('без совпадений остаётся подсказка модели', () => {
     const { category } = resolve.resolveCategoryWithReason('билет в кино 400', categories, 'Развлечения');
     assert.strictEqual(category, 'Развлечения');
+  });
+});
+
+group('Агент: валидация аргументов инструмента', () => {
+  const today = new Date('2026-11-17T12:00:00Z');
+
+  test('нормализует сумму, валюту и описание', () => {
+    const { items } = agentTools.validateRecordArgs({
+      items: [{ type: 'expense', amount: '1 500,50', currency: 'eur', description: '  кофе  ', category: null, project: null, date: null, confidence: 0.9 }]
+    }, { today });
+    assert.strictEqual(items.length, 1);
+    assert.strictEqual(items[0].amount, 1500.5);
+    assert.strictEqual(items[0].currency, 'EUR');
+    assert.strictEqual(items[0].description, 'кофе');
+  });
+
+  test('отбрасывает операции с нулевой суммой и неизвестным типом', () => {
+    const { items, errors } = agentTools.validateRecordArgs({
+      items: [
+        { type: 'expense', amount: 0, description: 'ноль', confidence: 1 },
+        { type: 'перевод', amount: 100, description: 'что-то', confidence: 1 }
+      ]
+    }, { today });
+    assert.strictEqual(items.length, 0);
+    assert.strictEqual(errors.length, 2);
+  });
+
+  test('дата вне разумного окна игнорируется', () => {
+    assert.strictEqual(agentTools.normalizeDate('2030-01-01', today), null);
+    assert.strictEqual(agentTools.normalizeDate('2000-01-01', today), null);
+    assert.strictEqual(agentTools.normalizeDate('2026-11-16', today), '2026-11-16');
+    assert.strictEqual(agentTools.normalizeDate('16.11.2026', today), null);
+  });
+
+  test('уверенность приводится к диапазону 0..1', () => {
+    const { items } = agentTools.validateRecordArgs({
+      items: [{ type: 'expense', amount: 5, description: 'x', confidence: 7 }]
+    }, { today });
+    assert.strictEqual(items[0].confidence, 1);
+  });
+
+  test('ask_user требует непустой вопрос', () => {
+    assert.strictEqual(agentTools.validateAskArgs({ question: '   ' }), null);
+    assert.deepStrictEqual(agentTools.validateAskArgs({ question: 'Какая сумма?' }), { question: 'Какая сумма?' });
+  });
+});
+
+group('Агент: гибридное подтверждение', () => {
+  const base = { type: 'expense', amount: 10, category: 'Еда и рестораны', project: 'Личные траты', confidence: 0.95 };
+  const options = { threshold: 0.75, confirmAboveAmount: 0, alwaysConfirmIncome: true };
+
+  test('уверенный расход сохраняется без подтверждения', () => {
+    assert.strictEqual(decideConfirmation(base, options).needsConfirmation, false);
+  });
+
+  test('низкая уверенность — спрашиваем', () => {
+    assert.strictEqual(decideConfirmation({ ...base, confidence: 0.6 }, options).needsConfirmation, true);
+  });
+
+  test('нет категории — спрашиваем', () => {
+    assert.strictEqual(decideConfirmation({ ...base, category: null }, options).needsConfirmation, true);
+  });
+
+  test('доход подтверждаем всегда', () => {
+    assert.strictEqual(decideConfirmation({ ...base, type: 'income' }, options).needsConfirmation, true);
+  });
+
+  test('крупная сумма подтверждается, если порог включён', () => {
+    const strict = { ...options, confirmAboveAmount: 1000 };
+    assert.strictEqual(decideConfirmation({ ...base, amount: 5000 }, strict).needsConfirmation, true);
+    assert.strictEqual(decideConfirmation({ ...base, amount: 100 }, strict).needsConfirmation, false);
+  });
+});
+
+group('Агент: применение правил пользователя', () => {
+  const today = new Date('2026-11-17T00:00:00Z');
+  const family = { id: 'f', name: 'Семейный бюджет', is_family_budget: true, keywords: 'семей, общак' };
+  const car = { id: 'c', name: 'RentaCar', keywords: 'аренда, машина, заправка' };
+  const context = {
+    categories: [{ id: 'k', name: 'Вкусняшки', keywords: 'шоколад, печенье' }],
+    ucProjects: [family, car].map(p => ({ id: p.id, name: p.name, keywords: p.keywords })),
+    allProjects: [family, car],
+    defaultProject: family,
+    defaultProjectName: family.name,
+    primaryCurrency: 'EUR'
+  };
+
+  test('ключевое слово пользователя выигрывает у модели', () => {
+    const result = applyRules(
+      { type: 'expense', amount: 50, currency: null, description: 'Заправка', category: 'Транспорт', project: 'Семейный бюджет', date: null, confidence: 0.95 },
+      'заправка 50', context, today
+    );
+    assert.strictEqual(result.project, 'RentaCar');
+    assert.strictEqual(result.decidedBy.project, 'keyword');
+  });
+
+  test('кастомная категория выигрывает у модели', () => {
+    const result = applyRules(
+      { type: 'expense', amount: 3, currency: null, description: 'Шоколад', category: 'Еда и рестораны', project: null, date: null, confidence: 0.9 },
+      'шоколадка 3', context, today
+    );
+    assert.strictEqual(result.category, 'Вкусняшки');
+  });
+
+  test('валюта по умолчанию подставляется, явная сохраняется', () => {
+    const noCurrency = applyRules(
+      { type: 'expense', amount: 10, currency: null, description: 'Кофе', category: 'Еда и рестораны', project: null, date: null, confidence: 0.9 },
+      'кофе 10', context, today
+    );
+    assert.strictEqual(noCurrency.currency, 'EUR');
+
+    const explicit = applyRules(
+      { type: 'expense', amount: 300, currency: 'RUB', description: 'Такси', category: 'Транспорт', project: null, date: null, confidence: 0.9 },
+      'такси 300 рублей', context, today
+    );
+    assert.strictEqual(explicit.currency, 'RUB');
+  });
+
+  test('дата из сообщения сохраняется, иначе сегодня', () => {
+    const yesterday = applyRules(
+      { type: 'expense', amount: 300, currency: 'EUR', description: 'Такси', category: 'Транспорт', project: null, date: '2026-11-16', confidence: 0.9 },
+      'вчера такси 300', context, today
+    );
+    assert.strictEqual(yesterday.date, '2026-11-16');
+
+    const noDate = applyRules(
+      { type: 'expense', amount: 300, currency: 'EUR', description: 'Такси', category: 'Транспорт', project: null, date: null, confidence: 0.9 },
+      'такси 300', context, today
+    );
+    assert.strictEqual(noDate.date, '2026-11-17');
+  });
+});
+
+group('Агент: промт', () => {
+  const prompt = buildSystemPrompt({
+    projects: [{ name: 'Семейный бюджет' }, { name: 'RentaCar' }],
+    categories: [{ name: 'Вкусняшки' }],
+    primaryCurrency: 'EUR',
+    defaultProjectName: 'Семейный бюджет',
+    today: new Date('2026-11-17T00:00:00Z')
+  });
+
+  test('содержит проекты и помечает дефолтный', () => {
+    assert.ok(prompt.includes('RentaCar'));
+    assert.ok(prompt.includes('Семейный бюджет (проект по умолчанию)'));
+  });
+
+  test('содержит кастомную категорию пользователя и дату', () => {
+    assert.ok(prompt.includes('Вкусняшки'));
+    assert.ok(prompt.includes('2026-11-17'));
+  });
+
+  test('не раздут: короче 3000 символов', () => {
+    assert.ok(prompt.length < 3000, `длина ${prompt.length}`);
   });
 });
 

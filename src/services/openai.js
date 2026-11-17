@@ -160,6 +160,34 @@ class OpenAIService {
     }
   }
 
+  /**
+   * Вызов модели с инструментами (tool-calling) — основа агента.
+   *
+   * Возвращает сообщение модели как есть: разбор и валидацию делает
+   * src/agent/, чтобы весь доступ к OpenAI оставался в одном сервисе.
+   */
+  async callWithTools({ system, user, tools, model, temperature = 0.1, maxTokens = 1200, toolChoice = 'required' }) {
+    const startedAt = Date.now();
+    const completion = await createChatCompletionWithRetry({
+      model: model || MODELS.parse,
+      messages: [
+        { role: 'system', content: system },
+        { role: 'user', content: user }
+      ],
+      tools,
+      tool_choice: toolChoice,
+      temperature,
+      max_tokens: maxTokens
+    }, 'agent');
+
+    return {
+      message: completion.choices[0].message,
+      model: completion.model,
+      usage: completion.usage,
+      latencyMs: Date.now() - startedAt
+    };
+  }
+
   async parseExpense(userInput) {
     try {
       let prompt = EXPENSE_PARSING_PROMPT.replace('{{userInput}}', userInput);

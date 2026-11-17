@@ -166,6 +166,8 @@ async function handleCallback(callbackQuery) {
       await handleEditTransactionCategory(chatId, messageId, data, user);
     } else if (data.startsWith('edit_project:') && data.split(':').length === 3) {
       await handleEditTransactionProject(chatId, messageId, data, user);
+    } else if (data.startsWith('fix_transaction:')) {
+      await handleFixTransaction(chatId, messageId, data, user);
     } else if (data.startsWith('delete_transaction:')) {
       await handleDeleteTransaction(chatId, messageId, data, user);
     } else if (data.startsWith('confirm_delete:')) {
@@ -499,6 +501,8 @@ ${project.google_sheet_id ? (sheetsSuccess ? '📊 Добавлено в Google 
 
     // Remove temp data
     tempExpenses.delete(tempId);
+
+    return savedExpense;
 
   } catch (error) {
     logger.error('Save expense error:', error);
@@ -2067,6 +2071,8 @@ ${project.google_sheet_id ? (sheetsSuccess ? '📊 Добавлено в Google 
 
     // Clean up temp data
     tempIncomes.delete(tempId);
+
+    return savedIncome;
 
   } catch (error) {
     logger.error('Save income error:', error);
@@ -4286,6 +4292,35 @@ async function handleEditTransactionProject(chatId, messageId, data, user) {
 }
 
 // Delete transaction
+/**
+ * «✏️ Исправить» под автосохранённой записью агента: раскрывает обычное меню
+ * правки сохранённой транзакции. Своей логики правки не содержит — только
+ * показывает существующую клавиатуру, поэтому править нечего в двух местах.
+ */
+async function handleFixTransaction(chatId, messageId, data, user) {
+  const bot = getBot();
+
+  try {
+    const [, transactionType, transactionId] = data.split(':');
+    const transaction = await findTransactionByType(transactionType, transactionId);
+
+    if (!(await userCanEditTransaction(transaction, user))) {
+      await bot.editMessageText('❌ Запись не найдена или недоступна.', {
+        chat_id: chatId,
+        message_id: messageId
+      });
+      return;
+    }
+
+    await bot.editMessageReplyMarkup(
+      getTransactionEditKeyboard(transactionId, transactionType),
+      { chat_id: chatId, message_id: messageId }
+    );
+  } catch (error) {
+    logger.error('Error opening fix menu:', error);
+  }
+}
+
 async function handleDeleteTransaction(chatId, messageId, data, user) {
   const bot = getBot();
 
@@ -4967,5 +5002,9 @@ async function handleAnalyticsProject(chatId, messageId, data, user) {
 }
 
 module.exports = {
-  handleCallback
+  handleCallback,
+  // Экспортируются для пути агента: он переиспользует существующее сохранение
+  // (Google Sheets, уведомления участникам, недельные ориентиры), а не повторяет его.
+  handleSaveExpense,
+  handleSaveIncome
 };

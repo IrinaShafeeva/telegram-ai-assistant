@@ -30,6 +30,7 @@ const {
 } = require('../../utils/export');
 const logger = require('../../utils/logger');
 const learningService = require('../../services/learning');
+const { isAgentEnabled } = require('../../agent');
 const { generateShortId } = require('../../utils/shortId');
 const { isAnalyticsQuestion } = require('../../utils/intentClassifier');
 const {
@@ -260,6 +261,24 @@ async function handleExpenseText(msg) {
   const user = msg.user;
   const text = msg.text;
   const bot = getBot();
+
+  // Путь агента (USE_AGENT_PARSER=true). Если агент не справился — молча
+  // откатываемся на старый разбор ниже, пользователь ничего не замечает.
+  if (isAgentEnabled()) {
+    const agentMessage = await bot.sendMessage(chatId, '🤖 Обрабатываю…');
+    const { handleWithAgent } = require('./agentFlow');
+    const handled = await handleWithAgent(msg, {
+      text,
+      inputKind: 'text',
+      messageId: agentMessage.message_id
+    });
+    if (handled) return;
+    try {
+      await bot.deleteMessage(chatId, agentMessage.message_id);
+    } catch (cleanupError) {
+      logger.warn(`Не удалось убрать сообщение агента: ${cleanupError.message}`);
+    }
+  }
 
   try {
     // Get user context for AI (custom categories and projects with keywords)

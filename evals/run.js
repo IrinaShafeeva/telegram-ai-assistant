@@ -2,7 +2,8 @@
 /**
  * Прогон реального пайплайна разбора на eval-сете.
  *
- *   npm run eval                        — все кейсы
+ *   npm run eval                        — все кейсы, текущий пайплайн
+ *   npm run eval -- --pipeline=agent    — тот же сет через агента с инструментами
  *   npm run eval -- --filter=cur-       — только кейсы, у которых id содержит 'cur-'
  *   npm run eval -- --only=intent       — только классификация интента
  *   npm run eval -- --only=parse        — только разбор транзакций
@@ -38,6 +39,7 @@ const {
   resolveCategoryWithReason
 } = require('../src/utils/resolveTransaction');
 const { canonicalLabel } = require('../src/config/taxonomy');
+const { runAgent } = require('../src/agent');
 
 const CASES_PATH = path.join(__dirname, 'cases.jsonl');
 const CONTEXTS_PATH = path.join(__dirname, 'contexts.json');
@@ -50,8 +52,14 @@ const getArg = name => {
 };
 
 const filter = getArg('filter');
-const only = getArg('only');          // 'parse' | 'intent'
+const only = getArg('only');              // 'parse' | 'intent'
+const pipeline = getArg('pipeline') || 'current';   // 'current' | 'agent'
 const verbose = args.includes('--verbose');
+
+if (!['current', 'agent'].includes(pipeline)) {
+  console.error(`❌ Неизвестный пайплайн «${pipeline}». Допустимо: current, agent.`);
+  process.exit(2);
+}
 
 function loadCases() {
   const contexts = JSON.parse(fs.readFileSync(CONTEXTS_PATH, 'utf8'));
@@ -66,6 +74,8 @@ function loadCases() {
     .filter(testCase => {
       if (filter && !testCase.id.includes(filter)) return false;
       const isIntent = Boolean(testCase.expect.intent);
+      // Агент пока отвечает только за запись: вопросы к аналитике — этап 3.
+      if (pipeline === 'agent' && isIntent) return false;
       if (only === 'intent') return isIntent;
       if (only === 'parse') return !isIntent;
       return true;
@@ -115,6 +125,43 @@ async function runParseCase(testCase) {
   return items;
 }
 
+/** Тот же сет через агента с инструментами. */
+async function runAgentCase(testCase) {
+  const { ctx, text } = testCase;
+  const defaultProject = ctx.projects.find(project => project.name === ctx.defaultProjectName) || ctx.projects[0];
+
+  const result = await runAgent({
+    user: { id: 'eval' },
+    text,
+    inputKind: 'text',
+    context: {
+      categories: ctx.categories,
+      ucProjects: ctx.projects.map(p => ({ id: p.id, name: p.name, keywords: p.keywords })),
+      allProjects: ctx.projects,
+      defaultProject,
+      defaultProjectName: ctx.defaultProjectName,
+      primaryCurrency: ctx.primaryCurrency,
+      rules: []
+    }
+  });
+
+  if (result.kind !== 'transactions') {
+    throw new Error(`агент вернул «${result.kind}»${result.question ? `: ${result.question}` : ''}${(result.errors || []).length ? ` (${result.errors.join('; ')})` : ''}`);
+  }
+
+  return result.items.map(item => ({
+    type: item.type,
+    amount: Number(item.amount),
+    currency: item.currency,
+    description: item.description,
+    category: item.category,
+    categoryCanonical: canonicalLabel(item.category, { type: item.type }),
+    project: item.project,
+    decidedBy: item.decidedBy,
+    needsConfirmation: item.needsConfirmation
+  }));
+}
+
 function compare(testCase, items) {
   const { expect } = testCase;
   const checks = [];
@@ -145,7 +192,9 @@ async function runCase(testCase) {
         checks: [{ field: 'intent', ok: intent === testCase.expect.intent, got: intent, want: testCase.expect.intent }]
       };
     }
-    const items = await runParseCase(testCase);
+    const items = pipeline === 'agent'
+      ? await runAgentCase(testCase)
+      : await runParseCase(testCase);
     return { testCase, checks: compare(testCase, items), items };
   } catch (error) {
     return {
@@ -212,6 +261,7 @@ function report(results) {
 
   const reportPath = path.join(__dirname, `report-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.json`);
   fs.writeFileSync(reportPath, JSON.stringify({
+    pipeline,
     model: openaiService.MODELS,
     createdAt: new Date().toISOString(),
     casesTotal,
@@ -236,7 +286,10 @@ function report(results) {
     process.exit(2);
   }
 
-  console.log(`▶ Прогон ${cases.length} кейсов, модели: ${JSON.stringify(openaiService.MODELS)}`);
+  console.log(`▶ Прогон ${cases.length} кейсов, пайплайн: ${pipeline}, модели: ${JSON.stringify(openaiService.MODELS)}`);
+  if (pipeline === 'agent') {
+    console.log('  (кейсы про интент пропущены: аналитика переедет в агента на этапе 3)');
+  }
   const results = await runPool(cases, runCase);
   const failed = report(results);
   process.exit(failed > 0 ? 1 : 0);
