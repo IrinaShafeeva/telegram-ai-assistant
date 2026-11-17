@@ -5,14 +5,17 @@ const userContextService = require('../../services/userContext');
 const { getExpenseConfirmationKeyboard, getIncomeConfirmationKeyboard } = require('../keyboards/inline');
 const {
   tempExpenses,
-  tempIncomes,
+  tempIncomes
+} = require('./messages');
+const {
   pickDefaultProject,
   normalizeParsedTransaction,
-  resolveProject,
-  resolveCategory
-} = require('./messages');
+  resolveProjectWithReason,
+  resolveCategoryWithReason
+} = require('../../utils/resolveTransaction');
 const { getBot } = require('../../utils/bot');
 const logger = require('../../utils/logger');
+const learningService = require('../../services/learning');
 const { generateShortId } = require('../../utils/shortId');
 const { classifyIntent } = require('../../utils/intentClassifier');
 const {
@@ -136,10 +139,23 @@ async function handleVoice(msg) {
     }
 
     // Pick project (strict keyword match > AI > default) and refine category.
-    const selectedProject = resolveProject(transcription, userContext.projects, projects, parsedTransaction, defaultProject);
-    parsedTransaction.category = resolveCategory(transcription, userContext.categories, parsedTransaction.category);
+    const projectChoice = resolveProjectWithReason(transcription, userContext.projects, projects, parsedTransaction, defaultProject);
+    const selectedProject = projectChoice.project;
+    const categoryChoice = resolveCategoryWithReason(transcription, userContext.categories, parsedTransaction.category);
+    parsedTransaction.category = categoryChoice.category;
+    logger.info(`📋 Voice: project "${selectedProject?.name}" by ${projectChoice.reason}, category "${categoryChoice.category}" by ${categoryChoice.reason}`);
 
     const tempId = generateShortId();
+    const traceInput = {
+      tempId,
+      userId: user.id,
+      chatId,
+      rawText: transcription,
+      inputKind: 'voice',
+      model: openaiService.MODELS?.parse,
+      parsed: parsedTransaction,
+      resolvedBy: { project: projectChoice.reason, category: categoryChoice.reason }
+    };
 
     if (parsedTransaction.type === 'income') {
       // Handle income transaction
@@ -156,6 +172,10 @@ async function handleVoice(msg) {
 
       // Store temporarily
       tempIncomes.set(tempId, incomeData);
+      learningService.recordTrace({
+        ...traceInput,
+        resolved: { type: 'income', ...incomeData, project_name: selectedProject.name }
+      });
 
       // Show confirmation
       const confirmationText = `💰 Подтвердите доход:
@@ -195,6 +215,10 @@ async function handleVoice(msg) {
 
       // Store temporarily
       tempExpenses.set(tempId, expenseData);
+      learningService.recordTrace({
+        ...traceInput,
+        resolved: { type: 'expense', ...expenseData, project_name: selectedProject.name }
+      });
 
       // Show confirmation
       const confirmationText = `💰 Подтвердите расход:
@@ -279,18 +303,21 @@ async function handleMultipleVoiceTransactions(chatId, messageId, transactions, 
       }
 
       // Pick project (strict keyword match > AI > default) and refine category.
-      const selectedProject = resolveProject(
-        transaction.description || transcription,
+      const itemText = transaction.description || transcription;
+      const projectChoice = resolveProjectWithReason(
+        itemText,
         userContext.projects,
         projects,
         transaction,
         batchDefaultProject
       );
-      transaction.category = resolveCategory(
-        transaction.description || transcription,
+      const selectedProject = projectChoice.project;
+      const categoryChoice = resolveCategoryWithReason(
+        itemText,
         userContext.categories,
         transaction.category
       );
+      transaction.category = categoryChoice.category;
 
       if (!selectedProject) {
         await bot.sendMessage(chatId, `❌ Транзакция ${i + 1}: не найден проект для "${transaction.description}"`);
@@ -313,6 +340,19 @@ async function handleMultipleVoiceTransactions(chatId, messageId, transactions, 
         };
 
         tempIncomes.set(tempId, incomeData);
+        learningService.recordTrace({
+          tempId,
+          userId: user.id,
+          chatId,
+          rawText: transcription,
+          inputKind: 'voice',
+          itemIndex: i,
+          itemCount: transactions.length,
+          model: openaiService.MODELS?.parse,
+          parsed: transaction,
+          resolved: { type: 'income', ...incomeData, project_name: selectedProject.name },
+          resolvedBy: { project: projectChoice.reason, category: categoryChoice.reason }
+        });
 
         // Show individual confirmation card
         const confirmationText = `💰 Подтвердите доход ${i + 1}/${transactions.length}:
@@ -348,6 +388,19 @@ async function handleMultipleVoiceTransactions(chatId, messageId, transactions, 
         };
 
         tempExpenses.set(tempId, expenseData);
+        learningService.recordTrace({
+          tempId,
+          userId: user.id,
+          chatId,
+          rawText: transcription,
+          inputKind: 'voice',
+          itemIndex: i,
+          itemCount: transactions.length,
+          model: openaiService.MODELS?.parse,
+          parsed: transaction,
+          resolved: { type: 'expense', ...expenseData, project_name: selectedProject.name },
+          resolvedBy: { project: projectChoice.reason, category: categoryChoice.reason }
+        });
 
         // Show individual confirmation card
         const confirmationText = `💰 Подтвердите расход ${i + 1}/${transactions.length}:

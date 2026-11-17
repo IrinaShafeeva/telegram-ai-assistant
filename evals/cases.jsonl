@@ -1,0 +1,44 @@
+{"id":"simple-1","context":"personal","text":"кофе 150","expect":{"count":1,"type":"expense","amount":150,"currency":"RUB","project":"Личные траты"}}
+{"id":"simple-2","context":"personal","text":"25 продукты","expect":{"count":1,"type":"expense","amount":25,"currency":"RUB"}}
+{"id":"simple-3","context":"personal","text":"такси до дома 300 руб","expect":{"count":1,"type":"expense","amount":300,"currency":"RUB"}}
+{"id":"amount-space","context":"personal","text":"1 500 продукты","expect":{"count":1,"type":"expense","amount":1500}}
+{"id":"amount-comma","context":"family","text":"кофе 12,5 евро","expect":{"count":1,"type":"expense","amount":12.5,"currency":"EUR"}}
+{"id":"cur-uah","context":"personal","text":"135 гривен продукты","expect":{"count":1,"type":"expense","amount":135,"currency":"UAH"}}
+{"id":"cur-usd","context":"personal","text":"50 долларов такси","expect":{"count":1,"type":"expense","amount":50,"currency":"USD"}}
+{"id":"cur-eur","context":"personal","text":"мясо 18 евро","expect":{"count":1,"type":"expense","amount":18,"currency":"EUR"}}
+{"id":"cur-kzt","context":"personal","text":"обед 3000 тенге","expect":{"count":1,"type":"expense","amount":3000,"currency":"KZT"}}
+{"id":"cur-default","context":"family","text":"продукты 40","expect":{"count":1,"type":"expense","amount":40,"currency":"EUR"}}
+{"id":"cur-override","context":"family","text":"бабушке 2000 рублей","expect":{"count":1,"type":"expense","amount":2000,"currency":"RUB"}}
+{"id":"multi-comma","context":"personal","text":"кофе 150, такси 300","expect":{"count":2}}
+{"id":"multi-newline","context":"personal","text":"продукты 1200\nбензин 2000","expect":{"count":2}}
+{"id":"multi-potom","context":"personal","text":"такси 300 потом кофе 150","expect":{"count":2}}
+{"id":"multi-semicolon","context":"personal","text":"аптека 450; хлеб 60","expect":{"count":2}}
+{"id":"nosplit-1","context":"personal","text":"12 булки и кофе","expect":{"count":1,"amount":12}}
+{"id":"nosplit-2","context":"family","text":"мясо и хлеб 20 евро","expect":{"count":1,"amount":20,"currency":"EUR"}}
+{"id":"nosplit-3","context":"personal","text":"продукты и кофе 52","expect":{"count":1,"amount":52}}
+{"id":"income-1","context":"personal","text":"пришла зарплата 50000","expect":{"count":1,"type":"income","amount":50000}}
+{"id":"income-2","context":"personal","text":"получила 5000 за заказ","expect":{"count":1,"type":"income","amount":5000}}
+{"id":"income-3","context":"personal","text":"продала велосипед 15000","expect":{"count":1,"type":"income","amount":15000}}
+{"id":"cashback-1","context":"family","text":"кэшбэк 300","expect":{"count":1,"type":"expense","amount":300,"project":"Семейный бюджет"}}
+{"id":"cashback-2","context":"personal","text":"возврат за футболку 1200","expect":{"count":1,"type":"expense","amount":1200}}
+{"id":"proj-keyword-1","context":"family","text":"заправка 50 евро","expect":{"count":1,"project":"RentaCar"}}
+{"id":"proj-keyword-2","context":"family","text":"мойка машины 15","expect":{"count":1,"project":"RentaCar"}}
+{"id":"proj-name","context":"family","text":"rentacar страховка 200","expect":{"count":1,"project":"RentaCar"}}
+{"id":"proj-default","context":"family","text":"кофе 4 евро","expect":{"count":1,"project":"Семейный бюджет"}}
+{"id":"proj-substring-trap","context":"family","text":"корм бездомному коту 12","expect":{"count":1,"project":"Семейный бюджет"}}
+{"id":"proj-work","context":"personal","text":"реклама у клиента 8000","expect":{"count":1,"project":"Работа"}}
+{"id":"cat-custom","context":"family","text":"шоколад 3 евро","expect":{"count":1,"category":"Вкусняшки"}}
+{"id":"cat-food","context":"personal","text":"продукты в пятёрочке 2300","expect":{"count":1,"categoryCanonical":"Еда и рестораны"}}
+{"id":"cat-transport","context":"personal","text":"метро 60","expect":{"count":1,"categoryCanonical":"Транспорт"}}
+{"id":"cat-health","context":"personal","text":"аптека 450","expect":{"count":1,"categoryCanonical":"Здоровье"}}
+{"id":"cat-utilities","context":"family","text":"электричество 80 евро","expect":{"count":1,"categoryCanonical":"Коммуналка"}}
+{"id":"cat-income","context":"personal","text":"зарплата 90000","expect":{"count":1,"type":"income","categoryCanonical":"Зарплата"}}
+{"id":"intent-analytics-1","context":"personal","text":"сколько я потратила в августе","expect":{"intent":"analytics"}}
+{"id":"intent-analytics-2","context":"personal","text":"покажи последние 5 записей","expect":{"intent":"analytics"}}
+{"id":"intent-analytics-3","context":"personal","text":"на что я трачу больше всего","expect":{"intent":"analytics"}}
+{"id":"intent-analytics-4","context":"personal","text":"сколько осталось до конца месяца","expect":{"intent":"analytics"}}
+{"id":"intent-transaction-1","context":"personal","text":"в августе купила кофе 500","expect":{"intent":"transaction"}}
+{"id":"intent-transaction-2","context":"personal","text":"25 продукты","expect":{"intent":"transaction"}}
+{"id":"intent-transaction-3","context":"personal","text":"заплатила за садик 12000","expect":{"intent":"transaction"}}
+{"id":"intent-command-1","context":"personal","text":"хочу отредактировать последнюю запись","expect":{"intent":"command"}}
+{"id":"intent-command-2","context":"personal","text":"удалить запись","expect":{"intent":"command"}}

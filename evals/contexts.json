@@ -1,0 +1,23 @@
+{
+  "family": {
+    "primaryCurrency": "EUR",
+    "defaultProjectName": "Семейный бюджет",
+    "projects": [
+      { "id": "fam", "name": "Семейный бюджет", "keywords": "семей, общак, дом", "is_family_budget": true },
+      { "id": "car", "name": "RentaCar", "keywords": "аренда, машина, заправка, мойка" },
+      { "id": "own", "name": "Личные траты", "keywords": "" }
+    ],
+    "categories": [
+      { "id": "cat1", "name": "Вкусняшки", "keywords": "шоколад, печенье, мороженое" }
+    ]
+  },
+  "personal": {
+    "primaryCurrency": "RUB",
+    "defaultProjectName": "Личные траты",
+    "projects": [
+      { "id": "own", "name": "Личные траты", "keywords": "" },
+      { "id": "work", "name": "Работа", "keywords": "клиент, подряд, реклама" }
+    ],
+    "categories": []
+  }
+}

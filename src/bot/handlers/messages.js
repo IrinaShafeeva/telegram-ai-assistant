@@ -11,9 +11,16 @@ const { stateManager, STATE_TYPES } = require('../../utils/stateManager');
 const { shortTransactionMap } = require('../../utils/transactionMap');
 const {
   collapseSplitTransactions,
-  hasExplicitCurrencyMarker,
-  normalizeCategoryFromText
+  hasExplicitCurrencyMarker
 } = require('../../utils/transactionNormalizer');
+const {
+  pickDefaultProject,
+  normalizeParsedTransaction,
+  resolveProject,
+  resolveProjectWithReason,
+  resolveCategory,
+  resolveCategoryWithReason
+} = require('../../utils/resolveTransaction');
 const {
   CSV_MIME_TYPE,
   XLSX_MIME_TYPE,
@@ -22,6 +29,7 @@ const {
   generateXlsxBuffer
 } = require('../../utils/export');
 const logger = require('../../utils/logger');
+const learningService = require('../../services/learning');
 const { generateShortId } = require('../../utils/shortId');
 const { isAnalyticsQuestion } = require('../../utils/intentClassifier');
 const {
@@ -48,148 +56,6 @@ function detectCurrencyByLanguage(text, languageCode) {
 
   // Default fallback
   return 'USD';
-}
-
-// Pick the user's default project: explicit user setting → family budget →
-// personal project → first project. `allProjects` are full rows from
-// projectService.findByUserId, `user` is the current user row (may carry
-// default_project_id).
-function pickDefaultProject(allProjects, user) {
-  if (!allProjects || allProjects.length === 0) return null;
-
-  if (user && user.default_project_id) {
-    const chosen = allProjects.find(p => p.id === user.default_project_id);
-    if (chosen) return chosen;
-  }
-
-  const family = allProjects.find(
-    p => p.is_family_budget && p.is_active !== false
-  );
-  if (family) return family;
-
-  const personal = allProjects.find(
-    p => p.name === 'Личные траты' || p.name === 'Личные расходы'
-  );
-  return personal || allProjects[0];
-}
-
-function hasRefundLikeMarker(text) {
-  return /(к[эе]шб[эе]к|cashback|возврат|вернул[аи]?|вернули|компенсац|refund|refunded|reimburse)/i.test(text || '');
-}
-
-function hasExplicitIncomeMarker(text) {
-  return /(получил|получила|получили|приш[её]л|пришла|пришло|зачисл|доход|зарплат|оплатили|перевели|продал|продала)/i.test(text || '');
-}
-
-function mentionsNonDefaultProjectName(text, allProjects, defaultProject) {
-  const textLower = (text || '').toLowerCase();
-  return (allProjects || []).some((project) => {
-    if (!project?.name || project.id === defaultProject?.id) return false;
-    return textLower.includes(String(project.name).toLowerCase());
-  });
-}
-
-function findProjectMentionedByName(text, allProjects) {
-  const textLower = (text || '').toLowerCase();
-  return (allProjects || []).find((project) => {
-    if (!project?.name) return false;
-    return textLower.includes(String(project.name).toLowerCase());
-  }) || null;
-}
-
-function shouldPreferDefaultProject(text, allProjects, defaultProject) {
-  return !!defaultProject?.is_family_budget &&
-    hasRefundLikeMarker(text) &&
-    !mentionsNonDefaultProjectName(text, allProjects, defaultProject);
-}
-
-function normalizeParsedTransaction(text, parsedTransaction) {
-  if (!parsedTransaction) return parsedTransaction;
-  if (
-    parsedTransaction.type === 'income' &&
-    hasRefundLikeMarker(text) &&
-    !hasExplicitIncomeMarker(text)
-  ) {
-    logger.info(`↩️ Refund/cashback-like text without income marker → treating as expense: "${text}"`);
-    return {
-      ...parsedTransaction,
-      type: 'expense',
-      category: /доход/i.test(parsedTransaction.category || '') ? null : parsedTransaction.category
-    };
-  }
-  return parsedTransaction;
-}
-
-// Resolve which project a transaction belongs to.
-// Precedence: explicit project name > strict keyword match (deterministic) >
-// family default > AI suggestion > default.
-// `ucProjects` come from userContext (id, name, keywords incl. member keywords).
-function resolveProject(text, ucProjects, allProjects, parsedTransaction, defaultProject) {
-  const textLower = (text || '').toLowerCase();
-
-  if (shouldPreferDefaultProject(text, allProjects, defaultProject)) {
-    logger.info(`🏠 Refund/cashback-like text → default family project "${defaultProject.name}"`);
-    return defaultProject;
-  }
-
-  const projectByName = findProjectMentionedByName(text, allProjects);
-  if (projectByName) {
-    logger.info(`📌 Project name match → project "${projectByName.name}"`);
-    return projectByName;
-  }
-
-  // 1) Deterministic keyword match — beats the AI so "семейный завтрак" always
-  //    lands in the family project regardless of how the model guesses.
-  for (const uc of (ucProjects || [])) {
-    if (!uc.keywords) continue;
-    const kws = String(uc.keywords)
-      .split(',')
-      .map(k => k.trim().toLowerCase())
-      .filter(Boolean);
-    if (kws.some(k => textLower.includes(k))) {
-      const match = allProjects.find(p => p.id === uc.id);
-      if (match) {
-        logger.info(`🎯 Keyword match → project "${match.name}"`);
-        return match;
-      }
-    }
-  }
-
-  if (defaultProject?.is_family_budget) {
-    logger.info(`🏠 No project marker found → default family project "${defaultProject.name}"`);
-    return defaultProject;
-  }
-
-  // 2) AI suggestion, if it names a real project.
-  if (parsedTransaction && parsedTransaction.project) {
-    const aiMatch = allProjects.find(p => p.name === parsedTransaction.project);
-    if (aiMatch) {
-      logger.info(`🤖 AI selected project "${aiMatch.name}"`);
-      return aiMatch;
-    }
-    logger.warn(`⚠️ AI suggested unknown project "${parsedTransaction.project}", using default`);
-  }
-
-  // 3) Fallback to the user's default project.
-  return defaultProject;
-}
-
-// If a custom category's keywords match the text, prefer that category over the
-// AI guess. Improves recognition for user-defined categories.
-function resolveCategory(text, ucCategories, parsedCategory) {
-  const textLower = (text || '').toLowerCase();
-  for (const cat of (ucCategories || [])) {
-    if (!cat.keywords) continue;
-    const kws = String(cat.keywords)
-      .split(',')
-      .map(k => k.trim().toLowerCase())
-      .filter(Boolean);
-    if (kws.some(k => textLower.includes(k))) {
-      logger.info(`🏷️ Keyword match → category "${cat.name}"`);
-      return cat.name;
-    }
-  }
-  return normalizeCategoryFromText(text, parsedCategory);
 }
 
 function userFacingTransactionError(error) {
@@ -410,7 +276,9 @@ async function handleExpenseText(msg) {
 
     // Parse transaction(s) first to determine if it's income or expense
     const processingMessage = await bot.sendMessage(chatId, '🤖 Обрабатываю транзакцию(и)...');
+    const parseStartedAt = Date.now();
     const parsedResult = await openaiService.parseTransaction(text, userContext);
+    const parseLatencyMs = Date.now() - parseStartedAt;
     const normalizedParsedResult = Array.isArray(parsedResult)
       ? collapseSplitTransactions(text, parsedResult, userContext)
       : parsedResult;
@@ -451,8 +319,26 @@ async function handleExpenseText(msg) {
     }
 
     // Pick project (strict keyword match > AI > default) and refine category.
-    const selectedProject = resolveProject(text, userContext.projects, projects, parsedTransaction, defaultProject);
-    parsedTransaction.category = resolveCategory(text, userContext.categories, parsedTransaction.category);
+    // *WithReason возвращает ещё и причину выбора — она идёт в телеметрию,
+    // чтобы потом было видно, кто ошибается чаще: правила или модель.
+    const projectChoice = resolveProjectWithReason(text, userContext.projects, projects, parsedTransaction, defaultProject);
+    const selectedProject = projectChoice.project;
+    logger.info(`📋 Project "${selectedProject?.name}" chosen by ${projectChoice.reason}`);
+
+    const categoryChoice = resolveCategoryWithReason(text, userContext.categories, parsedTransaction.category);
+    parsedTransaction.category = categoryChoice.category;
+    logger.info(`🏷️ Category "${categoryChoice.category}" chosen by ${categoryChoice.reason}`);
+
+    const traceInput = {
+      userId: user.id,
+      chatId,
+      rawText: text,
+      inputKind: 'text',
+      model: openaiService.MODELS?.parse,
+      latencyMs: parseLatencyMs,
+      parsed: parsedTransaction,
+      resolvedBy: { project: projectChoice.reason, category: categoryChoice.reason }
+    };
 
     const tempId = generateShortId();
 
@@ -473,6 +359,11 @@ async function handleExpenseText(msg) {
 
       // Store temporarily for income
       tempIncomes.set(tempId, incomeData);
+      learningService.recordTrace({
+        ...traceInput,
+        tempId,
+        resolved: { type: 'income', ...incomeData, project_name: selectedProject.name }
+      });
 
       // Show income confirmation
       const confirmationText = `💰 Подтвердите доход:
@@ -511,6 +402,11 @@ async function handleExpenseText(msg) {
 
       // Store temporarily
       tempExpenses.set(tempId, expenseData);
+      learningService.recordTrace({
+        ...traceInput,
+        tempId,
+        resolved: { type: 'expense', ...expenseData, project_name: selectedProject.name }
+      });
 
       // Show confirmation
       const confirmationText = `💰 Подтвердите расход:
@@ -2161,18 +2057,22 @@ async function handleMultipleTransactions(chatId, messageId, transactions, userC
 
       // Pick project (strict keyword match > AI > default) and refine category.
       // Match on the transaction's own description for per-item accuracy.
-      const selectedProject = resolveProject(
-        transaction.description || text,
+      const itemText = transaction.description || text;
+      const projectChoice = resolveProjectWithReason(
+        itemText,
         userContext.projects,
         allProjects,
         transaction,
         batchDefaultProject
       );
-      transaction.category = resolveCategory(
-        transaction.description || text,
+      const selectedProject = projectChoice.project;
+      const categoryChoice = resolveCategoryWithReason(
+        itemText,
         userContext.categories,
         transaction.category
       );
+      transaction.category = categoryChoice.category;
+      logger.info(`📋 [${i + 1}/${transactions.length}] project "${selectedProject?.name}" by ${projectChoice.reason}, category "${categoryChoice.category}" by ${categoryChoice.reason}`);
 
       if (!selectedProject) {
         await bot.sendMessage(chatId, `❌ Транзакция ${i + 1}: не найден проект для "${transaction.description}"`);
@@ -2195,6 +2095,19 @@ async function handleMultipleTransactions(chatId, messageId, transactions, userC
         };
 
         tempIncomes.set(tempId, incomeData);
+        learningService.recordTrace({
+          tempId,
+          userId: user.id,
+          chatId,
+          rawText: text,
+          inputKind: 'text',
+          itemIndex: i,
+          itemCount: transactions.length,
+          model: openaiService.MODELS?.parse,
+          parsed: transaction,
+          resolved: { type: 'income', ...incomeData, project_name: selectedProject.name },
+          resolvedBy: { project: projectChoice.reason, category: categoryChoice.reason }
+        });
 
         // Show individual confirmation card
         const confirmationText = `💰 Подтвердите доход ${i + 1}/${transactions.length}:
@@ -2229,6 +2142,19 @@ async function handleMultipleTransactions(chatId, messageId, transactions, userC
         };
 
         tempExpenses.set(tempId, expenseData);
+        learningService.recordTrace({
+          tempId,
+          userId: user.id,
+          chatId,
+          rawText: text,
+          inputKind: 'text',
+          itemIndex: i,
+          itemCount: transactions.length,
+          model: openaiService.MODELS?.parse,
+          parsed: transaction,
+          resolved: { type: 'expense', ...expenseData, project_name: selectedProject.name },
+          resolvedBy: { project: projectChoice.reason, category: categoryChoice.reason }
+        });
 
         // Show individual confirmation card
         const confirmationText = `💰 Подтвердите расход ${i + 1}/${transactions.length}:
@@ -2630,5 +2556,7 @@ module.exports = {
   pickDefaultProject,
   normalizeParsedTransaction,
   resolveProject,
-  resolveCategory
+  resolveProjectWithReason,
+  resolveCategory,
+  resolveCategoryWithReason
 };

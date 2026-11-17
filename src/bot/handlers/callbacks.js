@@ -31,6 +31,7 @@ const {
   generateXlsxBuffer
 } = require('../../utils/export');
 const logger = require('../../utils/logger');
+const learningService = require('../../services/learning');
 const { handleFamilyCallback } = require('./familyBudget');
 const { notifyPartners, partnerLabel, weeklyCategoryGuideService } = require('../../services/familyBudget');
 const { formatWeeklyGuidesBlock } = require('../../services/monthReality');
@@ -416,6 +417,8 @@ async function handleSaveExpense(chatId, messageId, data, user) {
       return;
     }
 
+    learningService.markSaved(tempId);
+
     // Create a copy without project_name (which is only for display, not database storage)
     const { project_name, ...dbExpenseData } = expenseData;
 
@@ -651,6 +654,15 @@ async function handleSetProject(chatId, messageId, data, user) {
     }
 
     // Update expense data
+    const previousProject = projects.find(p => p.id === expenseData.project_id);
+    learningService.recordCorrection({
+      userId: user.id,
+      field: 'project',
+      oldValue: previousProject?.name,
+      newValue: project.name,
+      tempId,
+      transactionType: 'expense'
+    });
     expenseData.project_id = project.id;
     tempExpenses.set(tempId, expenseData);
 
@@ -714,6 +726,16 @@ async function handleSetCategory(chatId, messageId, data, user) {
 
         const category = stripCategoryEmoji(selectedCategory);
         await updateTransactionAndSheet('expense', transactionId, { category });
+        learningService.recordCorrection({
+          userId: user.id,
+          field: 'category',
+          oldValue: transaction.category,
+          newValue: category,
+          stage: 'after_save',
+          rawText: transaction.source_text || transaction.description,
+          transactionType: 'expense',
+          transactionId
+        });
         stateManager.clearState(chatId);
         await bot.editMessageText(`✅ Категория расхода обновлена: ${category}`, {
           chat_id: chatId,
@@ -764,6 +786,14 @@ async function handleSetCategory(chatId, messageId, data, user) {
 
     // Extract category name without emoji
     const categoryName = stripCategoryEmoji(selectedCategory);
+    learningService.recordCorrection({
+      userId: user.id,
+      field: 'category',
+      oldValue: expenseData.category,
+      newValue: categoryName,
+      tempId,
+      transactionType: 'expense'
+    });
     expenseData.category = categoryName;
     tempExpenses.set(tempId, expenseData);
 
@@ -1982,6 +2012,8 @@ async function handleSaveIncome(chatId, messageId, data, user) {
       return;
     }
 
+    learningService.markSaved(tempId);
+
     // Create a copy without project_name (which is only for display, not database storage)
     const { project_name, ...dbIncomeData } = incomeData;
 
@@ -2199,6 +2231,16 @@ async function handleSetIncomeCategory(chatId, messageId, data, user) {
 
         const category = stripCategoryEmoji(selectedCategory);
         await updateTransactionAndSheet('income', transactionId, { category });
+        learningService.recordCorrection({
+          userId: user.id,
+          field: 'category',
+          oldValue: transaction.category,
+          newValue: category,
+          stage: 'after_save',
+          rawText: transaction.source_text || transaction.description,
+          transactionType: 'income',
+          transactionId
+        });
         stateManager.clearState(chatId);
         await bot.editMessageText(`✅ Категория дохода обновлена: ${category}`, {
           chat_id: chatId,
@@ -2228,6 +2270,14 @@ async function handleSetIncomeCategory(chatId, messageId, data, user) {
 
     // Extract category name without emoji
     const categoryName = stripCategoryEmoji(selectedCategory);
+    learningService.recordCorrection({
+      userId: user.id,
+      field: 'category',
+      oldValue: incomeData.category,
+      newValue: categoryName,
+      tempId,
+      transactionType: 'income'
+    });
     incomeData.category = categoryName;
     tempIncomes.set(tempId, incomeData);
 
@@ -2285,6 +2335,15 @@ async function handleSetIncomeProject(chatId, messageId, data, user) {
       return;
     }
 
+    const previousProject = projects.find(p => p.id === incomeData.project_id);
+    learningService.recordCorrection({
+      userId: user.id,
+      field: 'project',
+      oldValue: previousProject?.name,
+      newValue: project.name,
+      tempId,
+      transactionType: 'income'
+    });
     incomeData.project_id = project.id;
     tempIncomes.set(tempId, incomeData);
 

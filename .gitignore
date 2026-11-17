@@ -71,3 +71,9 @@ Thumbs.db
 
 # Internal product spec (not for repo)
 lumik-update.md
+
+# В проекте глобально игнорируются *.json (защита от google-credentials.json),
+# поэтому нужные json'ы разрешаем точечно. Генерируемые отчёты
+# (evals/report-*.json, scripts/category-migration-plan.json) остаются
+# игнорируемыми общим правилом.
+!evals/contexts.json

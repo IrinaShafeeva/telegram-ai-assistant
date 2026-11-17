@@ -13,7 +13,11 @@
     "setup:local": "cp local-test.env .env && echo 'Local environment file created. Please edit .env with your actual credentials.'",
     "safe:test": "node test-bot-setup.js",
     "mode:webhook": "node switch-mode.js webhook",
-    "mode:polling": "node switch-mode.js polling"
+    "mode:polling": "node switch-mode.js polling",
+    "test:unit": "node tests/unit.js",
+    "eval": "node evals/run.js",
+    "report:categories": "node scripts/category-report.js",
+    "report:quality": "node scripts/quality-report.js"
   },
   "keywords": [
     "telegram",

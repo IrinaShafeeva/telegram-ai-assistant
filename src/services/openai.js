@@ -4,6 +4,19 @@ const axios = require('axios');
 const { EXPENSE_PARSING_PROMPT, ANALYTICS_PROMPT } = require('../config/constants');
 const logger = require('../utils/logger');
 
+/**
+ * Модели в одном месте, переключаются переменными окружения — это нужно,
+ * чтобы сравнивать модели на eval-сете (`npm run eval`) без правки кода.
+ *
+ * Роутер интента раньше работал на gpt-3.5-turbo: самое важное решение в
+ * пайплайне (запись или вопрос) принимала самая слабая модель.
+ */
+const MODELS = {
+  parse: process.env.OPENAI_PARSE_MODEL || 'gpt-4o-mini',
+  analytics: process.env.OPENAI_ANALYTICS_MODEL || 'gpt-4o-mini',
+  router: process.env.OPENAI_ROUTER_MODEL || 'gpt-4o-mini'
+};
+
 const openai = new OpenAI({
   apiKey: process.env.OPENAI_API_KEY,
   maxRetries: 3,
@@ -152,7 +165,7 @@ class OpenAIService {
       let prompt = EXPENSE_PARSING_PROMPT.replace('{{userInput}}', userInput);
 
       const completion = await createChatCompletionWithRetry({
-        model: 'gpt-4o-mini',
+        model: MODELS.parse,
         messages: [
           {
             role: 'system',
@@ -317,7 +330,7 @@ ${contextPrompt}ВАЖНО: Если в тексте несколько тран
 `;
 
       const completion = await createChatCompletionWithRetry({
-        model: 'gpt-4o-mini',
+        model: MODELS.parse,
         messages: [
           {
             role: 'system',
@@ -403,7 +416,7 @@ ${contextPrompt}ВАЖНО: Если в тексте несколько тран
         .replace('{{expenseData}}', expenseContext || 'Нет данных о расходах');
 
       const completion = await openai.chat.completions.create({
-        model: 'gpt-4o-mini',
+        model: MODELS.analytics,
         messages: [
           {
             role: 'system',
@@ -458,7 +471,7 @@ ${monthlyList}
 Дай краткий полезный ответ с конкретными цифрами. Используй эмодзи для категорий.`;
 
       const completion = await openai.chat.completions.create({
-        model: 'gpt-4o-mini',
+        model: MODELS.analytics,
         messages: [
           {
             role: 'system',
@@ -523,7 +536,7 @@ ${expensesList}
 Дай точный ответ с конкретными цифрами. Используй эмодзи для категорий.`;
 
       const completion = await openai.chat.completions.create({
-        model: 'gpt-4o-mini',
+        model: MODELS.analytics,
         messages: [
           {
             role: 'system',
@@ -559,7 +572,7 @@ ${availableCategories.join('\n')}
       `;
 
       const completion = await openai.chat.completions.create({
-        model: 'gpt-3.5-turbo',
+        model: MODELS.router,
         messages: [
           {
             role: 'system',
@@ -678,7 +691,7 @@ ${advisorProtocol}
 Дай точный ответ с конкретными цифрами. Используй эмодзи для категорий.`;
 
       const completion = await openai.chat.completions.create({
-        model: 'gpt-4o-mini',
+        model: MODELS.analytics,
         messages: [
           {
             role: 'system',
@@ -704,7 +717,7 @@ ${advisorProtocol}
   async generateResponse(prompt) {
     try {
       const completion = await openai.chat.completions.create({
-        model: 'gpt-3.5-turbo',
+        model: MODELS.router,
         messages: [
           {
             role: 'user',
@@ -724,4 +737,7 @@ ${advisorProtocol}
 
 }
 
-module.exports = new OpenAIService();
+const service = new OpenAIService();
+service.MODELS = MODELS;
+
+module.exports = service;
