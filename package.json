@@ -17,7 +17,8 @@
     "test:unit": "node tests/unit.js",
     "eval": "node evals/run.js",
     "report:categories": "node scripts/category-report.js",
-    "report:quality": "node scripts/quality-report.js"
+    "report:quality": "node scripts/quality-report.js",
+    "generate:category-migration": "node scripts/generate-category-migration.js"
   },
   "keywords": [
     "telegram",

@@ -11,6 +11,8 @@ const agentTools = require('../src/agent/tools');
 const { applyRules } = require('../src/agent/rules');
 const { decideConfirmation } = require('../src/agent/confidence');
 const { buildSystemPrompt } = require('../src/agent/prompt');
+const { resolvePeriod } = require('../src/agent/period');
+const { aggregate, dropTransfers } = require('../src/agent/aggregate');
 
 let passed = 0;
 let failed = 0;
@@ -318,6 +320,88 @@ group('Агент: промт', () => {
 
   test('не раздут: короче 3000 символов', () => {
     assert.ok(prompt.length < 3000, `длина ${prompt.length}`);
+  });
+});
+
+group('Аналитика: период считает код, а не модель', () => {
+  const now = new Date('2026-11-26T10:00:00Z');
+
+  test('конкретный месяц из вопроса', () => {
+    const period = resolvePeriod({ period: 'month' }, now, 'сколько я потратила в августе');
+    assert.strictEqual(period.from, '2026-08-01');
+    assert.strictEqual(period.to, '2026-08-31');
+  });
+
+  test('месяц, который в этом году ещё не наступил, берётся из прошлого года', () => {
+    const period = resolvePeriod({ period: 'month' }, now, 'а в декабре сколько было');
+    assert.strictEqual(period.from, '2025-12-01');
+    assert.strictEqual(period.to, '2025-12-31');
+  });
+
+  test('прошлый месяц — целиком, с правильным последним днём', () => {
+    const period = resolvePeriod({ period: 'last_month' }, now);
+    assert.strictEqual(period.from, '2026-10-01');
+    assert.strictEqual(period.to, '2026-10-31');
+  });
+
+  test('февраль високосного года', () => {
+    const period = resolvePeriod({ period: 'month', month: '2028-02' }, now);
+    assert.strictEqual(period.to, '2028-02-29');
+  });
+
+  test('эта неделя начинается с понедельника', () => {
+    const period = resolvePeriod({ period: 'this_week' }, now);
+    assert.strictEqual(period.from, '2026-11-23');
+  });
+
+  test('перевёрнутый диапазон дат разворачивается', () => {
+    const period = resolvePeriod({ from: '2026-03-20', to: '2026-03-01' }, now);
+    assert.strictEqual(period.from, '2026-03-01');
+    assert.strictEqual(period.to, '2026-03-20');
+  });
+
+  test('по умолчанию — текущий месяц', () => {
+    const period = resolvePeriod({}, now);
+    assert.strictEqual(period.from, '2026-11-01');
+    assert.strictEqual(period.to, '2026-11-26');
+  });
+});
+
+group('Аналитика: суммы и доли', () => {
+  const rows = [
+    { amount: 100, category: 'Еда и рестораны', project_name: 'Семейный бюджет', expense_date: '2026-11-02' },
+    { amount: 50, category: 'Еда и рестораны', project_name: 'Семейный бюджет', expense_date: '2026-11-03' },
+    { amount: 50, category: 'Транспорт', project_name: 'RentaCar', expense_date: '2026-10-30' },
+    { amount: -20, category: 'Транспорт', project_name: 'RentaCar', expense_date: '2026-10-29' }
+  ];
+
+  test('итог считается по модулю суммы', () => {
+    assert.strictEqual(aggregate(rows, 'expense_date').total, 220);
+  });
+
+  test('категории отсортированы по сумме и доли сходятся', () => {
+    const stats = aggregate(rows, 'expense_date');
+    assert.strictEqual(stats.byCategory[0].name, 'Еда и рестораны');
+    assert.strictEqual(stats.byCategory[0].amount, 150);
+    assert.strictEqual(stats.byCategory[0].share, 68);
+    assert.strictEqual(stats.byCategory[1].share, 32);
+  });
+
+  test('разбивка по месяцам — от новых к старым', () => {
+    const stats = aggregate(rows, 'expense_date');
+    assert.deepStrictEqual(stats.byMonth.map(month => month.month), ['2026-11', '2026-10']);
+    assert.strictEqual(stats.byMonth[0].amount, 150);
+  });
+
+  test('пустой список не ломает подсчёт', () => {
+    const stats = aggregate([], 'expense_date');
+    assert.strictEqual(stats.total, 0);
+    assert.deepStrictEqual(stats.byCategory, []);
+  });
+
+  test('переводы между проектами не попадают в аналитику', () => {
+    const withTransfer = [...rows, { amount: 1000, category: 'Перевод', source: 'transfer', expense_date: '2026-11-05' }];
+    assert.strictEqual(dropTransfers(withTransfer).length, rows.length);
   });
 });
 

@@ -166,14 +166,18 @@ class OpenAIService {
    * Возвращает сообщение модели как есть: разбор и валидацию делает
    * src/agent/, чтобы весь доступ к OpenAI оставался в одном сервисе.
    */
-  async callWithTools({ system, user, tools, model, temperature = 0.1, maxTokens = 1200, toolChoice = 'required' }) {
+  async callWithTools({ system, user, messages, tools, model, temperature = 0.1, maxTokens = 1200, toolChoice = 'required' }) {
     const startedAt = Date.now();
+    // messages передаётся на втором витке цикла агента, когда в разговоре уже
+    // есть результат инструмента; system/user — для первого вызова.
+    const payloadMessages = messages || [
+      { role: 'system', content: system },
+      { role: 'user', content: user }
+    ];
+
     const completion = await createChatCompletionWithRetry({
       model: model || MODELS.parse,
-      messages: [
-        { role: 'system', content: system },
-        { role: 'user', content: user }
-      ],
+      messages: payloadMessages,
       tools,
       tool_choice: toolChoice,
       temperature,

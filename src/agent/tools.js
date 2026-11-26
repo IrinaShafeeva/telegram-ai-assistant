@@ -87,6 +87,69 @@ function buildToolSchemas() {
     {
       type: 'function',
       function: {
+        name: 'query_finances',
+        description: [
+          'Посмотреть цифры по финансам пользователя: суммы, разбивку по категориям и проектам,',
+          'конкретные записи. Считает база, не ты — вызови инструмент и перескажи результат.',
+          'Используй для любых вопросов «сколько», «на что», «покажи записи», «баланс», «что с деньгами».'
+        ].join(' '),
+        parameters: {
+          type: 'object',
+          properties: {
+            period: {
+              type: 'string',
+              enum: [
+                'today', 'yesterday', 'this_week', 'last_week', 'this_month', 'last_month',
+                'last_3_months', 'last_6_months', 'this_year', 'last_year', 'all_time', 'month'
+              ],
+              description: 'Период. Если пользователь назвал конкретный месяц — period: "month" и month: "YYYY-MM".'
+            },
+            month: {
+              type: ['string', 'null'],
+              description: 'Конкретный месяц в формате YYYY-MM, если он назван.'
+            },
+            from: {
+              type: ['string', 'null'],
+              description: 'Начало произвольного диапазона, YYYY-MM-DD.'
+            },
+            to: {
+              type: ['string', 'null'],
+              description: 'Конец произвольного диапазона, YYYY-MM-DD.'
+            },
+            type: {
+              type: 'string',
+              enum: ['expense', 'income', 'all'],
+              description: 'Что интересует: расходы, доходы или всё.'
+            },
+            category: {
+              type: ['string', 'null'],
+              description: 'Фильтр по категории, если пользователь её назвал.'
+            },
+            project: {
+              type: ['string', 'null'],
+              description: 'Фильтр по проекту. null — по всем проектам пользователя.'
+            },
+            query: {
+              type: ['string', 'null'],
+              description: 'Поиск по описанию записи («вкусняшки», «такси в аэропорт»).'
+            },
+            list_transactions: {
+              type: 'boolean',
+              description: 'true, если пользователь просит показать сами записи, а не только сумму.'
+            },
+            limit: {
+              type: ['number', 'null'],
+              description: 'Сколько записей вернуть, если их просят показать.'
+            }
+          },
+          required: ['period', 'month', 'from', 'to', 'type', 'category', 'project', 'query', 'list_transactions', 'limit'],
+          additionalProperties: false
+        }
+      }
+    },
+    {
+      type: 'function',
+      function: {
         name: 'ask_user',
         description: [
           'Задать один короткий уточняющий вопрос, если из сообщения непонятно главное',

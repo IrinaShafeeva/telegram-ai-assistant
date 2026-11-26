@@ -177,8 +177,11 @@ async function handleText(msg) {
       return;
     }
 
-    // Check if it's an analytics question
-    if (await isAnalyticsQuestion(text)) {
+    // Когда включён агент, он сам выбирает: записать операцию или ответить на
+    // вопрос о деньгах (инструменты record_transactions / query_finances).
+    // Регулярочный классификатор интента тогда не нужен — именно из-за него
+    // «в августе купила кофе 500» уезжало в аналитику вместо записи.
+    if (!isAgentEnabled() && await isAnalyticsQuestion(text)) {
       await handleAnalyticsQuestion(msg);
       return;
     }
@@ -277,6 +280,12 @@ async function handleExpenseText(msg) {
       await bot.deleteMessage(chatId, agentMessage.message_id);
     } catch (cleanupError) {
       logger.warn(`Не удалось убрать сообщение агента: ${cleanupError.message}`);
+    }
+    // Агент не справился. Если это был вопрос о деньгах — отдаём его старой
+    // аналитике, иначе ниже сработает старый разбор транзакции.
+    if (await isAnalyticsQuestion(text)) {
+      await handleAnalyticsQuestion(msg);
+      return;
     }
   }
 

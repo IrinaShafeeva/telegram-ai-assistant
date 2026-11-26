@@ -170,6 +170,26 @@ async function handleWithAgent(msg, options = {}) {
     return false;
   }
 
+  if (result.kind === 'answer') {
+    // Ответ на вопрос о деньгах: цифры посчитал код, модель их пересказала.
+    if (messageId) {
+      await bot.editMessageText(result.text, { chat_id: chatId, message_id: messageId });
+    } else {
+      await bot.sendMessage(chatId, result.text);
+    }
+    learningService.recordTrace({
+      userId: user.id,
+      chatId,
+      rawText: text,
+      inputKind,
+      model: result.meta && result.meta.model,
+      latencyMs: result.meta && result.meta.latencyMs,
+      parsed: { pipeline: 'agent', kind: 'answer' },
+      resolvedBy: { pipeline: 'agent', tools: (result.meta && result.meta.toolsUsed) || [] }
+    });
+    return true;
+  }
+
   if (result.kind === 'question') {
     const question = `🤔 ${result.question}`;
     if (messageId) {
