@@ -476,7 +476,7 @@ group('Импорт файла: столбцы и строки', () => {
     assert.strictEqual(mapping.description, 1);
   });
 
-  test('без заголовка строки уходят на разбор моделью', () => {
+  test('одна колонка свободного текста уходит на разбор моделью', () => {
     const { records, unparsed, mapping } = fileImport.rowsToRecords([['кофе 150'], ['такси 300']]);
     assert.strictEqual(mapping, null);
     assert.strictEqual(records.length, 0);
@@ -521,6 +521,73 @@ group('Импорт файла: столбцы и строки', () => {
     assert.strictEqual(fileImport.detectKind('выписка.XLSX', ''), 'xlsx');
     assert.strictEqual(fileImport.detectKind('файл', 'application/pdf'), 'pdf');
     assert.strictEqual(fileImport.detectKind('картинка.png', 'image/png'), null);
+  });
+});
+
+group('Импорт файла: столбцы без заголовка', () => {
+  test('её формат «цифра и куда пошло» разбирается кодом, а не моделью', () => {
+    const rows = fileImport.parseCsv('300,такси домой\n1200,продукты\n4500,заправка');
+    const { records, mappingSource } = fileImport.rowsToRecords(rows);
+    assert.strictEqual(mappingSource, 'content');
+    assert.strictEqual(records.length, 3);
+    assert.strictEqual(records[0].amount, 300);
+    assert.strictEqual(records[0].description, 'такси домой');
+    assert.strictEqual(records[0].line, 1);
+  });
+
+  test('обратный порядок столбцов тоже понимается', () => {
+    const { records, mapping } = fileImport.rowsToRecords(fileImport.parseCsv('такси,300\nкофе,250'));
+    assert.strictEqual(mapping.amount, 1);
+    assert.strictEqual(mapping.description, 0);
+    assert.strictEqual(records[0].amount, 300);
+    assert.strictEqual(records[0].description, 'такси');
+  });
+
+  test('дата не путается с суммой', () => {
+    const { records, mapping } = fileImport.rowsToRecords(
+      fileImport.parseCsv('01.12.2026,такси,-300\n28.11.2026,кофе,-250')
+    );
+    assert.strictEqual(mapping.date, 0);
+    assert.strictEqual(mapping.amount, 2);
+    assert.strictEqual(records[0].date, '2026-12-01');
+    assert.strictEqual(records[0].amount, 300);
+    assert.strictEqual(records[0].type, 'expense');
+  });
+
+  test('последний числовой столбец — остаток по счёту, а не операция', () => {
+    const { mapping } = fileImport.rowsToRecords(
+      fileImport.parseCsv('01.12.2026,такси,-300,15000\n28.11.2026,кофе,-250,14750')
+    );
+    assert.strictEqual(mapping.amount, 2);
+  });
+
+  test('неузнанная шапка пропускается, а не идёт в модель', () => {
+    const rows = fileImport.parseCsv('Operation date,Merchant,Sum\n01.12.2026,Taxi,-300\n28.11.2026,Coffee,-250\n27.11.2026,Pharmacy,-890');
+    const { records, unparsed } = fileImport.rowsToRecords(rows);
+    assert.strictEqual(records.length, 3);
+    assert.strictEqual(unparsed.length, 0);
+    assert.strictEqual(records[0].line, 2);
+  });
+
+  test('итоговая строка остаётся на усмотрение модели', () => {
+    const rows = fileImport.parseCsv('300,такси\n1200,продукты\n250,кофе\nИтого,1750');
+    const { records, unparsed } = fileImport.rowsToRecords(rows);
+    assert.strictEqual(records.length, 3);
+    assert.strictEqual(unparsed.length, 1);
+    assert.ok(unparsed[0].text.includes('Итого'));
+  });
+
+  test('числа 20000-60000 не принимаются за excel-даты', () => {
+    assert.strictEqual(fileImport.looksLikeDateCell('25000'), false);
+    assert.strictEqual(fileImport.looksLikeDateCell('01.12.2026'), true);
+    assert.strictEqual(fileImport.looksLikeDateCell(new Date('2026-12-01')), true);
+    const { records } = fileImport.rowsToRecords(fileImport.parseCsv('25000,зарплата\n30000,премия'));
+    assert.strictEqual(records.length, 2);
+    assert.strictEqual(records[0].amount, 25000);
+  });
+
+  test('без числового столбца строки идут в модель как раньше', () => {
+    assert.strictEqual(fileImport.inferColumnsByContent([['такси', 'наличными'], ['кофе', 'картой']]), null);
   });
 });
 

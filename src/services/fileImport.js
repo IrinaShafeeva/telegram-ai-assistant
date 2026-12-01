@@ -239,6 +239,112 @@ function detectColumns(headerRow) {
   return hasAmount && hasContext ? mapping : null;
 }
 
+/**
+ * Похожа ли ячейка на дату ПО ВИДУ (а не по тому, что parseDateCell смог её
+ * разобрать). Отдельная проверка нужна, потому что parseDateCell принимает
+ * excel-овский серийный номер, и тогда обычная сумма 25000 выглядела бы датой.
+ */
+function looksLikeDateCell(value) {
+  if (value instanceof Date) return !Number.isNaN(value.getTime());
+  const text = String(value === undefined || value === null ? '' : value).trim();
+  if (!text) return false;
+  return /^\d{4}[-./]\d{1,2}[-./]\d{1,2}/.test(text) || /^\d{1,2}[-./]\d{1,2}[-./]\d{2,4}/.test(text);
+}
+
+const PROBE_ROWS = 50;
+const COLUMN_CONFIDENCE = 0.6;
+
+/**
+ * Определить столбцы по СОДЕРЖИМОМУ, когда заголовка нет.
+ *
+ * Это главный сценарий ручной таблички: «300,такси» или «такси,300» — шапки
+ * нет, но сумму и описание видно без модели. Без этого каждая строка такого
+ * файла уходила бы в модель, и сумму, которую можно просто прочитать,
+ * пересчитывал бы GPT.
+ *
+ * Порядок разбора важен: сначала даты (01.12.2026 иначе читается как сумма
+ * 1122026), потом суммы, остальное — текст.
+ *
+ * @returns {{mapping: object, skipFirstRow: boolean}|null}
+ */
+function inferColumnsByContent(rows) {
+  const probe = (rows || []).slice(0, PROBE_ROWS);
+  if (probe.length === 0) return null;
+
+  const width = probe.reduce((max, row) => Math.max(max, row.length), 0);
+  if (width === 0) return null;
+
+  const stats = [];
+  for (let column = 0; column < width; column += 1) {
+    const stat = { filled: 0, dates: 0, amounts: 0, texts: 0, negatives: 0, textLength: 0 };
+
+    for (const row of probe) {
+      const cell = row[column];
+      const text = String(cell === undefined || cell === null ? '' : cell).trim();
+      if (!text) continue;
+      stat.filled += 1;
+
+      if (looksLikeDateCell(cell)) {
+        stat.dates += 1;
+        continue;
+      }
+
+      const amount = parseAmountCell(cell);
+      if (amount) {
+        stat.amounts += 1;
+        if (amount.negative) stat.negatives += 1;
+        continue;
+      }
+
+      stat.texts += 1;
+      stat.textLength += text.length;
+    }
+
+    stats.push(stat);
+  }
+
+  const share = (part, whole) => (whole > 0 ? part / whole : 0);
+  const dateColumns = [];
+  const amountColumns = [];
+  const textColumns = [];
+
+  stats.forEach((stat, column) => {
+    if (stat.filled === 0) return;
+    if (share(stat.dates, stat.filled) >= COLUMN_CONFIDENCE) dateColumns.push(column);
+    else if (share(stat.amounts, stat.filled) >= COLUMN_CONFIDENCE) amountColumns.push(column);
+    else if (share(stat.texts, stat.filled) >= 0.5) textColumns.push(column);
+  });
+
+  if (amountColumns.length === 0) return null;
+
+  // Несколько числовых столбцов — последний обычно остаток по счёту, а не
+  // операция. Столбец со знаком минус почти наверняка и есть сумма операции.
+  let amountColumn = amountColumns.find(column => stats[column].negatives > 0);
+  if (amountColumn === undefined) {
+    const withoutLast = amountColumns.filter(column => column !== width - 1);
+    amountColumn = (withoutLast.length > 0 ? withoutLast : amountColumns)[0];
+  }
+
+  const descriptionColumn = textColumns
+    .slice()
+    .sort((a, b) => stats[b].textLength - stats[a].textLength)[0];
+
+  if (descriptionColumn === undefined && dateColumns.length === 0) return null;
+
+  const mapping = { amount: amountColumn };
+  if (descriptionColumn !== undefined) mapping.description = descriptionColumn;
+  if (dateColumns.length > 0) mapping.date = dateColumns[0];
+
+  // Шапка, названия которой мы не узнали: в первой строке суммы нет, а дальше
+  // она есть. Такую строку пропускаем, чтобы не отдавать её модели.
+  const amountIn = (row) => Boolean(row && parseAmountCell(row[amountColumn]));
+  const skipFirstRow = probe.length >= 3
+    && !amountIn(probe[0])
+    && probe.slice(1).filter(amountIn).length >= 2;
+
+  return { mapping, skipFirstRow };
+}
+
 function cellValue(row, index) {
   if (index === undefined || index === null) return '';
   const value = row[index];
@@ -263,15 +369,21 @@ function rowsToRecords(rows) {
   const clean = (rows || []).filter(row => Array.isArray(row) && row.some(cell => String(cell || '').trim() !== ''));
   if (clean.length === 0) return { records: [], unparsed: [], mapping: null, headerRow: null };
 
-  const mapping = detectColumns(clean[0]);
-  const dataRows = mapping ? clean.slice(1) : clean;
-  const headerRow = mapping ? clean[0] : null;
+  // Сначала пробуем шапку, и только если её нет — определяем столбцы по
+  // содержимому. Табличка без заголовков («300,такси») раньше целиком уходила
+  // в модель, хотя сумму и описание в ней видно без неё.
+  const headerMapping = detectColumns(clean[0]);
+  const inferred = headerMapping ? null : inferColumnsByContent(clean);
+  const mapping = headerMapping || (inferred ? inferred.mapping : null);
+  const skipFirstRow = Boolean(headerMapping) || Boolean(inferred && inferred.skipFirstRow);
+  const dataRows = skipFirstRow ? clean.slice(1) : clean;
+  const headerRow = skipFirstRow ? clean[0] : null;
 
   const records = [];
   const unparsed = [];
 
   dataRows.slice(0, MAX_ROWS).forEach((row, index) => {
-    const lineNumber = index + (mapping ? 2 : 1);
+    const lineNumber = index + (skipFirstRow ? 2 : 1);
     const rawLine = row.map(cell => String(cell === undefined || cell === null ? '' : cell).trim()).filter(Boolean).join(' | ');
     if (!rawLine) return;
 
@@ -326,7 +438,13 @@ function rowsToRecords(rows) {
     });
   });
 
-  return { records, unparsed, mapping, headerRow };
+  return {
+    records,
+    unparsed,
+    mapping,
+    headerRow,
+    mappingSource: headerMapping ? 'header' : (inferred ? 'content' : null)
+  };
 }
 
 /** Текстовые строки PDF/txt: каждая непустая строка — кандидат на операцию. */
@@ -443,6 +561,8 @@ async function extractRows({ buffer, fileName, mimeType }) {
 
 module.exports = {
   detectKind,
+  inferColumnsByContent,
+  looksLikeDateCell,
   parseCsv,
   parseAmountCell,
   parseCurrencyCell,
