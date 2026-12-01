@@ -14,11 +14,18 @@ let bot = null;
 // Middleware
 app.use(express.json());
 
-// Health check
+// Health check. Отдаёт ещё и версию кода с состоянием флагов: на хостинге это
+// самый быстрый способ понять, что именно задеплоено, не открывая логи.
 app.get('/', (req, res) => {
-  res.json({ 
+  const { deployedCommit } = require('./bot/handlers/diagnostics');
+  const { isAgentEnabled } = require('./agent');
+  res.json({
     status: 'Expense Tracker Bot is running!',
     bot: bot ? 'Bot initialized' : 'Bot not initialized',
+    commit: deployedCommit() || 'unknown',
+    agentParser: isAgentEnabled(),
+    parseModel: (require('./services/openai').MODELS || {}).parse || null,
+    uptimeSeconds: Math.round(process.uptime()),
     timestamp: new Date().toISOString()
   });
 });
