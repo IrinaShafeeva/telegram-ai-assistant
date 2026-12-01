@@ -10,10 +10,32 @@
  * бралась как new Date() в момент записи.
  */
 
+// Точные формы, а не основы слова. Основа 'ма' для мая ловила «2 магазина» как
+// 2 мая, 'март' ловил «мартини». Пока разбор даты применялся только к явному
+// вводу даты, это было неважно; теперь он применяется к тексту операции.
 const MONTHS = [
-  ['январ', 1], ['феврал', 2], ['март', 3], ['апрел', 4], ['ма', 5], ['июн', 6],
-  ['июл', 7], ['август', 8], ['сентябр', 9], ['октябр', 10], ['ноябр', 11], ['декабр', 12]
+  [['январь', 'января', 'январе'], 1],
+  [['февраль', 'февраля', 'феврале'], 2],
+  [['март', 'марта', 'марте'], 3],
+  [['апрель', 'апреля', 'апреле'], 4],
+  [['май', 'мая', 'мае'], 5],
+  [['июнь', 'июня', 'июне'], 6],
+  [['июль', 'июля', 'июле'], 7],
+  [['август', 'августа', 'августе'], 8],
+  [['сентябрь', 'сентября', 'сентябре'], 9],
+  [['октябрь', 'октября', 'октябре'], 10],
+  [['ноябрь', 'ноября', 'ноябре'], 11],
+  [['декабрь', 'декабря', 'декабре'], 12]
 ];
+
+/** Номер месяца по слову целиком, иначе null. */
+function monthFromWord(word) {
+  const normalized = String(word || '').toLowerCase().replace(/ё/g, 'е');
+  for (const [forms, month] of MONTHS) {
+    if (forms.includes(normalized)) return month;
+  }
+  return null;
+}
 
 const MONTH_LABELS = [
   'января', 'февраля', 'марта', 'апреля', 'мая', 'июня',
@@ -79,7 +101,14 @@ function parseDateHint(input, now = new Date(), options = {}) {
 
   // 01.12.2026, 1/12/26, 28.11
   const numeric = text.match(/(\d{1,2})[./](\d{1,2})(?:[./](\d{2,4}))?/);
-  if (numeric) {
+  // «28.11» без года неотличимо от суммы «4.5» или «15.5». В тексте операции
+  // такую запись принимаем только с предлогом: «за 28.11», «от 28.11».
+  const numericAllowed = numeric && (
+    Boolean(numeric[3])
+    || !options.numericNeedsMarker
+    || /(?:^|[^\p{L}])(?:за|от|на|число|числом|датой)\s*$/u.test(text.slice(0, numeric.index))
+  );
+  if (numeric && numericAllowed) {
     const day = Number(numeric[1]);
     const month = Number(numeric[2]);
     let year;
@@ -99,9 +128,8 @@ function parseDateHint(input, now = new Date(), options = {}) {
   if (words) {
     const day = Number(words[1]);
     const monthWord = words[2];
-    const found = MONTHS.find(([stem]) => monthWord.startsWith(stem));
-    if (found) {
-      const month = found[1];
+    const month = monthFromWord(monthWord);
+    if (month) {
       let year = words[3] ? Number(words[3]) : today.getUTCFullYear();
       if (!words[3] && isRealDate(year, month, day)) {
         const candidate = utc(year, month, day);
@@ -122,7 +150,27 @@ function formatDateHuman(iso) {
   return `${Number(day)} ${MONTH_LABELS[Number(month) - 1]} ${year}`;
 }
 
+/**
+ * Дата проведения операции: из фразы, иначе сегодня.
+ *
+ * Строгий режим по умолчанию: в тексте операции «кофе 4.5» не должно читаться
+ * как 4 мая. Относительные слова, «28 ноября», ISO и дата с годом работают.
+ */
+function operationDate(text, now = new Date()) {
+  const hint = parseDateHint(text, now, { numericNeedsMarker: true });
+  return hint || new Date(now).toISOString().slice(0, 10);
+}
+
+/** 2026-11-30 → «30.11.2026», как в подтверждениях бота. */
+function formatDateShort(iso) {
+  const match = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return match ? `${match[3]}.${match[2]}.${match[1]}` : String(iso || '');
+}
+
 module.exports = {
   parseDateHint,
-  formatDateHuman
+  formatDateHuman,
+  formatDateShort,
+  monthFromWord,
+  operationDate
 };

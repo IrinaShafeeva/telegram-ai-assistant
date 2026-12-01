@@ -85,7 +85,8 @@ const BOT_COMMANDS = [
   { command: 'edit', description: 'Редактировать последние записи' },
   { command: 'connect', description: 'Подключить Google таблицу' },
   { command: 'sync', description: 'Синхронизация с Google Sheets' },
-  { command: 'settings', description: 'Настройки' }
+  { command: 'settings', description: 'Настройки' },
+  { command: 'diag', description: 'Что сейчас запущено: версия, агент, модели' }
 ];
 
 module.exports = {

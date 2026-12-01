@@ -31,7 +31,7 @@ const {
 const logger = require('../../utils/logger');
 const learningService = require('../../services/learning');
 const { isAgentEnabled } = require('../../agent');
-const { parseDateHint, formatDateHuman } = require('../../utils/dateHint');
+const { parseDateHint, formatDateHuman, formatDateShort, operationDate } = require('../../utils/dateHint');
 const { generateShortId } = require('../../utils/shortId');
 const { isAnalyticsQuestion } = require('../../utils/intentClassifier');
 const {
@@ -371,6 +371,9 @@ async function handleExpenseText(msg) {
 
     const tempId = generateShortId();
 
+    // Дата проведения из самой фразы: «вчера такси 300». Раньше здесь всегда
+    // стояло сегодня, и записать задним числом было нельзя.
+    const txDate = operationDate(text);
 
     if (parsedTransaction.type === 'income') {
       // Handle income transaction
@@ -382,7 +385,7 @@ async function handleExpenseText(msg) {
         currency: parsedTransaction.currency,
         category: parsedTransaction.category || 'Прочие доходы',
         description: parsedTransaction.description,
-        income_date: new Date().toISOString().split('T')[0],
+        income_date: txDate,
         source_text: text
       };
 
@@ -400,7 +403,7 @@ async function handleExpenseText(msg) {
 📝 Описание: ${incomeData.description}
 💵 Сумма: ${incomeData.amount} ${incomeData.currency}
 📂 Категория: ${incomeData.category}
-📅 Дата: ${new Date().toLocaleDateString('ru-RU')}
+📅 Дата: ${formatDateShort(txDate)}
 📋 Проект: ${selectedProject.name}
 
 Всё верно?`;
@@ -426,7 +429,7 @@ async function handleExpenseText(msg) {
         currency: parsedTransaction.currency,
         category: parsedTransaction.category || 'Прочее',
         description: parsedTransaction.description,
-        expense_date: new Date().toISOString().split('T')[0]
+        expense_date: txDate
       };
 
       // Store temporarily
@@ -443,7 +446,7 @@ async function handleExpenseText(msg) {
 📝 Описание: ${expenseData.description}
 💵 Сумма: ${expenseData.amount} ${expenseData.currency}
 📂 Категория: ${expenseData.category}
-📅 Дата: ${new Date().toLocaleDateString('ru-RU')}
+📅 Дата: ${formatDateShort(txDate)}
 📋 Проект: ${selectedProject.name}
 
 Всё верно?`;
@@ -728,7 +731,7 @@ async function handleCustomAmountInput(msg, userState) {
 📝 Описание: ${expenseData.description}
 💵 Сумма: ${expenseData.amount} ${expenseData.currency}
 📂 Категория: ${expenseData.category}
-📅 Дата: ${new Date().toLocaleDateString('ru-RU')}
+📅 Дата: ${formatDateShort(expenseData.expense_date)}
 📋 Проект: ${project.name}
 
 ✅ Сумма обновлена!`;
@@ -1488,7 +1491,7 @@ async function handleIncomeAmountEdit(msg, userState) {
 📝 Описание: ${incomeData.description}
 💵 Сумма: ${incomeData.amount} ${incomeData.currency}
 📂 Категория: ${incomeData.category}
-📅 Дата: ${new Date().toLocaleDateString('ru-RU')}
+📅 Дата: ${formatDateShort(incomeData.income_date)}
 📋 Проект: ${project.name}
 
 Всё верно?`;
@@ -1533,7 +1536,7 @@ async function handleIncomeDescriptionEdit(msg, userState) {
 📝 Описание: ${incomeData.description}
 💵 Сумма: ${incomeData.amount} ${incomeData.currency}
 📂 Категория: ${incomeData.category}
-📅 Дата: ${new Date().toLocaleDateString('ru-RU')}
+📅 Дата: ${formatDateShort(incomeData.income_date)}
 📋 Проект: ${project.name}
 
 Всё верно?`;
@@ -2118,6 +2121,7 @@ async function handleMultipleTransactions(chatId, messageId, transactions, userC
 
       // Store transaction temporarily
       const tempId = generateShortId();
+      const txDate = operationDate(text);
 
       if (transaction.type === 'income') {
         const incomeData = {
@@ -2127,7 +2131,7 @@ async function handleMultipleTransactions(chatId, messageId, transactions, userC
           currency: transaction.currency,
           category: transaction.category || 'Прочие доходы',
           description: transaction.description,
-          income_date: new Date().toISOString().split('T')[0],
+          income_date: txDate,
           source_text: text
         };
 
@@ -2152,7 +2156,7 @@ async function handleMultipleTransactions(chatId, messageId, transactions, userC
 📝 Описание: ${incomeData.description}
 💵 Сумма: ${incomeData.amount} ${incomeData.currency}
 📂 Категория: ${incomeData.category}
-📅 Дата: ${new Date().toLocaleDateString('ru-RU')}
+📅 Дата: ${formatDateShort(txDate)}
 📋 Проект: ${selectedProject.name}
 
 Всё верно?`;
@@ -2174,7 +2178,7 @@ async function handleMultipleTransactions(chatId, messageId, transactions, userC
           currency: transaction.currency,
           category: transaction.category || 'Прочее',
           description: transaction.description,
-          expense_date: new Date().toISOString().split('T')[0],
+          expense_date: txDate,
           source_text: text
         };
 
@@ -2199,7 +2203,7 @@ async function handleMultipleTransactions(chatId, messageId, transactions, userC
 📝 Описание: ${expenseData.description}
 💵 Сумма: ${expenseData.amount} ${expenseData.currency}
 📂 Категория: ${expenseData.category}
-📅 Дата: ${new Date().toLocaleDateString('ru-RU')}
+📅 Дата: ${formatDateShort(txDate)}
 📋 Проект: ${selectedProject.name}
 
 Всё верно?`;

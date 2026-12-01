@@ -13,6 +13,7 @@ const {
   resolveProjectWithReason,
   resolveCategoryWithReason
 } = require('../../utils/resolveTransaction');
+const { operationDate, formatDateShort } = require('../../utils/dateHint');
 const { getBot } = require('../../utils/bot');
 const logger = require('../../utils/logger');
 const learningService = require('../../services/learning');
@@ -119,6 +120,10 @@ async function handleVoice(msg) {
       logger.warn('🤖 Агент не справился с голосом, откатываюсь на старый разбор');
     }
 
+    // Дата проведения из самой фразы: «вчера такси 300». Нужна и здесь, на
+    // старом пути: иначе задним числом можно записать только через агента.
+    const txDate = operationDate(transcription);
+
     // Get user context for AI transaction parsing
     const userContext = await userContextService.getUserContext(user.id);
     if (defaultProject) {
@@ -179,7 +184,7 @@ async function handleVoice(msg) {
         currency: parsedTransaction.currency,
         category: parsedTransaction.category || 'Прочие доходы',
         description: parsedTransaction.description,
-        income_date: new Date().toISOString().split('T')[0],
+        income_date: txDate,
         source_text: transcription
       };
 
@@ -197,7 +202,7 @@ async function handleVoice(msg) {
 📝 Описание: ${incomeData.description}
 💵 Сумма: ${incomeData.amount} ${incomeData.currency}
 📂 Категория: ${incomeData.category}
-📅 Дата: ${new Date().toLocaleDateString('ru-RU')}
+📅 Дата: ${formatDateShort(txDate)}
 📋 Проект: ${selectedProject.name}
 
 Всё верно?`;
@@ -222,7 +227,7 @@ async function handleVoice(msg) {
         currency: parsedTransaction.currency,
         category: parsedTransaction.category || 'Прочее',
         description: parsedTransaction.description,
-        expense_date: new Date().toISOString().split('T')[0],
+        expense_date: txDate,
         source_text: transcription
       };
 
@@ -240,7 +245,7 @@ async function handleVoice(msg) {
 📝 Описание: ${expenseData.description}
 💵 Сумма: ${expenseData.amount} ${expenseData.currency}
 📂 Категория: ${expenseData.category}
-📅 Дата: ${new Date().toLocaleDateString('ru-RU')}
+📅 Дата: ${formatDateShort(txDate)}
 📋 Проект: ${selectedProject.name}
 
 Всё верно?`;
@@ -290,6 +295,7 @@ async function handleVoice(msg) {
 // Handle multiple transactions from voice input
 async function handleMultipleVoiceTransactions(chatId, messageId, transactions, userContext, user, projects, transcription) {
   const bot = getBot();
+  const txDate = operationDate(transcription);
 
   try {
     logger.info(`🔢 Processing ${transactions.length} voice transactions`);
@@ -348,7 +354,7 @@ async function handleMultipleVoiceTransactions(chatId, messageId, transactions, 
           currency: transaction.currency,
           category: transaction.category || 'Прочие доходы',
           description: transaction.description,
-          income_date: new Date().toISOString().split('T')[0],
+          income_date: txDate,
           source_text: transcription
         };
 
@@ -374,7 +380,7 @@ async function handleMultipleVoiceTransactions(chatId, messageId, transactions, 
 📝 Описание: ${incomeData.description}
 💵 Сумма: ${incomeData.amount} ${incomeData.currency}
 📂 Категория: ${incomeData.category}
-📅 Дата: ${new Date().toLocaleDateString('ru-RU')}
+📅 Дата: ${formatDateShort(txDate)}
 📋 Проект: ${selectedProject.name}
 
 Всё верно?`;
@@ -396,7 +402,7 @@ async function handleMultipleVoiceTransactions(chatId, messageId, transactions, 
           currency: transaction.currency,
           category: transaction.category || 'Прочее',
           description: transaction.description,
-          expense_date: new Date().toISOString().split('T')[0],
+          expense_date: txDate,
           source_text: transcription
         };
 
@@ -422,7 +428,7 @@ async function handleMultipleVoiceTransactions(chatId, messageId, transactions, 
 📝 Описание: ${expenseData.description}
 💵 Сумма: ${expenseData.amount} ${expenseData.currency}
 📂 Категория: ${expenseData.category}
-📅 Дата: ${new Date().toLocaleDateString('ru-RU')}
+📅 Дата: ${formatDateShort(txDate)}
 📋 Проект: ${selectedProject.name}
 
 Всё верно?`;

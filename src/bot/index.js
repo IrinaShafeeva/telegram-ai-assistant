@@ -8,6 +8,7 @@ const messageHandlers = require('./handlers/messages');
 const callbackHandlers = require('./handlers/callbacks');
 const voiceHandlers = require('./handlers/voice');
 const documentHandlers = require('./handlers/documents');
+const diagnosticsHandlers = require('./handlers/diagnostics');
 
 // Import keyboards
 const { getMainMenuKeyboard } = require('./keyboards/reply');
@@ -90,6 +91,7 @@ async function setupBot(bot) {
     bot.onText(/\/edit/, withUser(commandHandlers.handleEdit));
     bot.onText(/\/ask(?:\s+(.+))?/, withUser(commandHandlers.handleAsk));
     bot.onText(/\/categories/, withUser(commandHandlers.handleCategories));
+    bot.onText(/\/diag/, withUser(diagnosticsHandlers.handleDiag));
 
     // Add general message logging
     bot.on('message', (msg) => {

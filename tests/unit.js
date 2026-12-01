@@ -14,7 +14,7 @@ const { buildSystemPrompt } = require('../src/agent/prompt');
 const { resolvePeriod } = require('../src/agent/period');
 const { aggregate, dropTransfers } = require('../src/agent/aggregate');
 const fileImport = require('../src/services/fileImport');
-const { parseDateHint, formatDateHuman } = require('../src/utils/dateHint');
+const { parseDateHint, formatDateHuman, formatDateShort, operationDate, monthFromWord } = require('../src/utils/dateHint');
 const { inferTypePolicy } = require('../src/agent/importRules');
 
 let passed = 0;
@@ -624,6 +624,53 @@ group('Дата проведения задним числом', () => {
 
   test('человеческий формат для сообщений', () => {
     assert.strictEqual(formatDateHuman('2026-11-28'), '28 ноября 2026');
+  });
+});
+
+group('Дата проведения в тексте операции', () => {
+  const now = new Date('2026-12-01T10:00:00Z');
+
+  test('относительные слова работают и на старом пути', () => {
+    assert.strictEqual(operationDate('вчера такси 3 евро', now), '2026-11-30');
+    assert.strictEqual(operationDate('позавчера кофе 250', now), '2026-11-29');
+    assert.strictEqual(operationDate('3 дня назад обед 900', now), '2026-11-28');
+  });
+
+  test('сумма с точкой не читается как дата', () => {
+    assert.strictEqual(operationDate('кофе 4.5', now), '2026-12-01');
+    assert.strictEqual(operationDate('15.5 евро такси', now), '2026-12-01');
+    assert.strictEqual(operationDate('такси 300', now), '2026-12-01');
+  });
+
+  test('месяц узнаётся только целым словом', () => {
+    assert.strictEqual(monthFromWord('мая'), 5);
+    assert.strictEqual(monthFromWord('ноября'), 11);
+    assert.strictEqual(monthFromWord('августе'), 8);
+    assert.strictEqual(monthFromWord('магазина'), null);
+    assert.strictEqual(monthFromWord('мартини'), null);
+    assert.strictEqual(monthFromWord('маршрутка'), null);
+  });
+
+  test('«2 магазина 500» — это не 2 мая', () => {
+    assert.strictEqual(operationDate('2 магазина 500', now), '2026-12-01');
+    assert.strictEqual(operationDate('мартини 900', now), '2026-12-01');
+  });
+
+  test('явная дата принимается', () => {
+    assert.strictEqual(operationDate('28 ноября продукты 1200', now), '2026-11-28');
+    assert.strictEqual(operationDate('2026-11-28 кофе', now), '2026-11-28');
+    assert.strictEqual(operationDate('30.11.2026 такси', now), '2026-11-30');
+    assert.strictEqual(operationDate('за 28.11 продукты', now), '2026-11-28');
+  });
+
+  test('«28.11» без предлога в тексте операции не дата', () => {
+    assert.strictEqual(parseDateHint('28.11', now), '2026-11-28');
+    assert.strictEqual(parseDateHint('продукты 28.11', now, { numericNeedsMarker: true }), null);
+  });
+
+  test('формат даты для подтверждений', () => {
+    assert.strictEqual(formatDateShort('2026-11-30'), '30.11.2026');
+    assert.strictEqual(formatDateShort(null), '');
   });
 });
 
