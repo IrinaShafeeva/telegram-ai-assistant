@@ -13,6 +13,9 @@ const { decideConfirmation } = require('../src/agent/confidence');
 const { buildSystemPrompt } = require('../src/agent/prompt');
 const { resolvePeriod } = require('../src/agent/period');
 const { aggregate, dropTransfers } = require('../src/agent/aggregate');
+const fileImport = require('../src/services/fileImport');
+const { parseDateHint, formatDateHuman } = require('../src/utils/dateHint');
+const { inferTypePolicy } = require('../src/agent/importRules');
 
 let passed = 0;
 let failed = 0;
@@ -402,6 +405,158 @@ group('Аналитика: суммы и доли', () => {
   test('переводы между проектами не попадают в аналитику', () => {
     const withTransfer = [...rows, { amount: 1000, category: 'Перевод', source: 'transfer', expense_date: '2026-11-05' }];
     assert.strictEqual(dropTransfers(withTransfer).length, rows.length);
+  });
+});
+
+group('Импорт файла: разбор CSV', () => {
+  test('кавычки, разделитель с точкой с запятой и запятая внутри значения', () => {
+    const rows = fileImport.parseCsv('Дата;Описание;Сумма\n01.12.2026;"Пятёрочка, продукты";-1 234,56');
+    assert.strictEqual(rows.length, 2);
+    assert.strictEqual(rows[1][1], 'Пятёрочка, продукты');
+  });
+
+  test('BOM в начале файла не ломает заголовок', () => {
+    const rows = fileImport.parseCsv('\uFEFFСумма,Описание\n12,кофе');
+    assert.strictEqual(rows[0][0], 'Сумма');
+  });
+
+  test('табуляция как разделитель', () => {
+    const rows = fileImport.parseCsv('Сумма\tОписание\n12\tкофе');
+    assert.deepStrictEqual(rows[1], ['12', 'кофе']);
+  });
+
+  test('пустые строки выбрасываются', () => {
+    const rows = fileImport.parseCsv('Сумма,Описание\n\n12,кофе\n\n');
+    assert.strictEqual(rows.length, 2);
+  });
+});
+
+group('Импорт файла: суммы и даты', () => {
+  test('форматы сумм из выгрузок', () => {
+    assert.deepStrictEqual(fileImport.parseAmountCell('1 234,56'), { amount: 1234.56, negative: false });
+    assert.deepStrictEqual(fileImport.parseAmountCell('1,234.56'), { amount: 1234.56, negative: false });
+    assert.deepStrictEqual(fileImport.parseAmountCell('-500'), { amount: 500, negative: true });
+    assert.deepStrictEqual(fileImport.parseAmountCell('(500)'), { amount: 500, negative: true });
+    assert.deepStrictEqual(fileImport.parseAmountCell('500 ₽'), { amount: 500, negative: false });
+    assert.deepStrictEqual(fileImport.parseAmountCell(-42), { amount: 42, negative: true });
+  });
+
+  test('нули и мусор суммой не считаются', () => {
+    assert.strictEqual(fileImport.parseAmountCell('0'), null);
+    assert.strictEqual(fileImport.parseAmountCell('итого'), null);
+    assert.strictEqual(fileImport.parseAmountCell(''), null);
+  });
+
+  test('форматы дат, включая серийный номер Excel', () => {
+    assert.strictEqual(fileImport.parseDateCell('01.12.2026'), '2026-12-01');
+    assert.strictEqual(fileImport.parseDateCell('2026-11-28'), '2026-11-28');
+    assert.strictEqual(fileImport.parseDateCell('28/11/26'), '2026-11-28');
+    assert.strictEqual(fileImport.parseDateCell(46000), '2025-12-09');
+    assert.strictEqual(fileImport.parseDateCell('не дата'), null);
+  });
+
+  test('валюта из ячейки', () => {
+    assert.strictEqual(fileImport.parseCurrencyCell('RUB'), 'RUB');
+    assert.strictEqual(fileImport.parseCurrencyCell('12,5 €'), 'EUR');
+    assert.strictEqual(fileImport.parseCurrencyCell('грн'), 'UAH');
+    assert.strictEqual(fileImport.parseCurrencyCell(''), null);
+  });
+});
+
+group('Импорт файла: столбцы и строки', () => {
+  test('столбцы узнаются по заголовку', () => {
+    const mapping = fileImport.detectColumns(['Дата операции', 'Назначение', 'Сумма', 'Валюта']);
+    assert.deepStrictEqual(mapping, { date: 0, description: 1, amount: 2, currency: 3 });
+  });
+
+  test('простой формат «сумма, куда» тоже распознаётся', () => {
+    const mapping = fileImport.detectColumns(['Сумма', 'Куда']);
+    assert.ok(mapping);
+    assert.strictEqual(mapping.amount, 0);
+    assert.strictEqual(mapping.description, 1);
+  });
+
+  test('без заголовка строки уходят на разбор моделью', () => {
+    const { records, unparsed, mapping } = fileImport.rowsToRecords([['кофе 150'], ['такси 300']]);
+    assert.strictEqual(mapping, null);
+    assert.strictEqual(records.length, 0);
+    assert.strictEqual(unparsed.length, 2);
+  });
+
+  test('два столбца «расход» и «доход» разводятся по типу', () => {
+    const rows = [
+      ['Дата', 'Описание', 'Списание', 'Поступление'],
+      ['01.12.2026', 'Продукты', '1200', ''],
+      ['02.12.2026', 'Зарплата', '', '90000']
+    ];
+    const { records } = fileImport.rowsToRecords(rows);
+    assert.strictEqual(records[0].type, 'expense');
+    assert.strictEqual(records[0].amount, 1200);
+    assert.strictEqual(records[1].type, 'income');
+    assert.strictEqual(records[1].amount, 90000);
+  });
+
+  test('строка без суммы не превращается в операцию', () => {
+    const rows = [['Сумма', 'Описание'], ['', 'Итого'], ['12', 'кофе']];
+    const { records, unparsed } = fileImport.rowsToRecords(rows);
+    assert.strictEqual(records.length, 1);
+    assert.strictEqual(unparsed.length, 1);
+  });
+
+  test('ручная табличка без минусов — это расходы', () => {
+    const { records } = fileImport.rowsToRecords([['Сумма', 'Куда'], ['12', 'продукты'], ['30', 'бензин']]);
+    const policy = inferTypePolicy(records);
+    assert.strictEqual(policy.signMeansDirection, false);
+    assert.strictEqual(policy.defaultType, 'expense');
+  });
+
+  test('выгрузка со знаками — знак означает направление', () => {
+    const { records } = fileImport.rowsToRecords([['Сумма', 'Описание'], ['-12', 'продукты'], ['5000', 'зарплата']]);
+    const policy = inferTypePolicy(records);
+    assert.strictEqual(policy.signMeansDirection, true);
+  });
+
+  test('формат файла определяется по расширению и MIME', () => {
+    assert.strictEqual(fileImport.detectKind('выписка.csv', ''), 'csv');
+    assert.strictEqual(fileImport.detectKind('выписка.XLSX', ''), 'xlsx');
+    assert.strictEqual(fileImport.detectKind('файл', 'application/pdf'), 'pdf');
+    assert.strictEqual(fileImport.detectKind('картинка.png', 'image/png'), null);
+  });
+});
+
+group('Дата проведения задним числом', () => {
+  const now = new Date('2026-12-01T10:00:00Z');
+
+  test('словами и цифрами', () => {
+    assert.strictEqual(parseDateHint('за 28 ноября', now), '2026-11-28');
+    assert.strictEqual(parseDateHint('28.11', now), '2026-11-28');
+    assert.strictEqual(parseDateHint('2026-11-15', now), '2026-11-15');
+    assert.strictEqual(parseDateHint('15/11/26', now), '2026-11-15');
+  });
+
+  test('относительные даты, включая кириллические словоформы', () => {
+    assert.strictEqual(parseDateHint('вчера', now), '2026-11-30');
+    assert.strictEqual(parseDateHint('позавчера', now), '2026-11-29');
+    assert.strictEqual(parseDateHint('проведи вчерашним числом', now), '2026-11-30');
+    assert.strictEqual(parseDateHint('3 дня назад', now), '2026-11-28');
+  });
+
+  test('дата без года берётся из прошлого, а не из будущего', () => {
+    assert.strictEqual(parseDateHint('30.12', now), '2025-12-30');
+    assert.strictEqual(parseDateHint('за 5 января', now), '2026-01-05');
+  });
+
+  test('далёкое будущее не принимается', () => {
+    assert.strictEqual(parseDateHint('01.01.2030', now), null);
+  });
+
+  test('фраза без даты — null', () => {
+    assert.strictEqual(parseDateHint('проведи этот файл', now), null);
+    assert.strictEqual(parseDateHint('', now), null);
+  });
+
+  test('человеческий формат для сообщений', () => {
+    assert.strictEqual(formatDateHuman('2026-11-28'), '28 ноября 2026');
   });
 });
 

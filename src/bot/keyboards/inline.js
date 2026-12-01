@@ -423,6 +423,9 @@ function getTransactionEditKeyboard(transactionId, transactionType) {
         { text: '📂 Проект', callback_data: `edit_project:${transactionType}:${transactionId}` }
       ],
       [
+        { text: '📅 Дата', callback_data: `edit_date:${transactionType}:${transactionId}` }
+      ],
+      [
         { text: '🗑️ Удалить', callback_data: `delete_transaction:${transactionType}:${transactionId}` }
       ],
       [

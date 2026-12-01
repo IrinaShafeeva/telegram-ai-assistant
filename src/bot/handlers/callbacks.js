@@ -166,6 +166,10 @@ async function handleCallback(callbackQuery) {
       await handleEditTransactionCategory(chatId, messageId, data, user);
     } else if (data.startsWith('edit_project:') && data.split(':').length === 3) {
       await handleEditTransactionProject(chatId, messageId, data, user);
+    } else if (data.startsWith('import_')) {
+      await require('./documents').handleImportCallback(chatId, messageId, data, user);
+    } else if (data.startsWith('edit_date:')) {
+      await handleEditTransactionDate(chatId, messageId, data, user);
     } else if (data.startsWith('fix_transaction:')) {
       await handleFixTransaction(chatId, messageId, data, user);
     } else if (data.startsWith('delete_transaction:')) {
@@ -4292,6 +4296,41 @@ async function handleEditTransactionProject(chatId, messageId, data, user) {
 }
 
 // Delete transaction
+/** Кнопка «📅 Дата»: просим написать дату и ждём её текстом. */
+async function handleEditTransactionDate(chatId, messageId, data, user) {
+  const bot = getBot();
+
+  try {
+    const [, transactionType, transactionId] = data.split(':');
+    const transaction = await findTransactionByType(transactionType, transactionId);
+
+    if (!(await userCanEditTransaction(transaction, user))) {
+      await bot.editMessageText('❌ Запись не найдена или недоступна.', {
+        chat_id: chatId,
+        message_id: messageId
+      });
+      return;
+    }
+
+    stateManager.setState(chatId, STATE_TYPES.EDITING_TRANSACTION_DATE, {
+      transactionType,
+      transactionId
+    }, 15);
+
+    const currentDate = transactionType === 'expense' ? transaction.expense_date : transaction.income_date;
+    await bot.editMessageText([
+      `📅 Текущая дата: ${currentDate}`,
+      '',
+      'Напишите новую: «28 ноября», «28.11», «вчера» или «2026-11-28».'
+    ].join('\n'), {
+      chat_id: chatId,
+      message_id: messageId
+    });
+  } catch (error) {
+    logger.error('Error starting date edit:', error);
+  }
+}
+
 /**
  * «✏️ Исправить» под автосохранённой записью агента: раскрывает обычное меню
  * правки сохранённой транзакции. Своей логики правки не содержит — только

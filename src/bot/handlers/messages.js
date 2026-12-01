@@ -31,6 +31,7 @@ const {
 const logger = require('../../utils/logger');
 const learningService = require('../../services/learning');
 const { isAgentEnabled } = require('../../agent');
+const { parseDateHint, formatDateHuman } = require('../../utils/dateHint');
 const { generateShortId } = require('../../utils/shortId');
 const { isAnalyticsQuestion } = require('../../utils/intentClassifier');
 const {
@@ -628,6 +629,14 @@ async function handleStateInput(msg, userState) {
 
       case STATE_TYPES.EDITING_TRANSACTION_AMOUNT:
         await handleTransactionAmountEdit(msg, userState);
+        break;
+
+      case STATE_TYPES.IMPORT_WAITING_DATE:
+        await require('./documents').handleImportDateInput(msg, userState);
+        break;
+
+      case STATE_TYPES.EDITING_TRANSACTION_DATE:
+        await handleTransactionDateEdit(msg, userState);
         break;
 
       case STATE_TYPES.EDITING_TRANSACTION_DESCRIPTION:
@@ -2521,6 +2530,62 @@ async function handleTransactionAmountEdit(msg, userState) {
     logger.error('Error updating transaction amount:', error);
     await bot.sendMessage(chatId, '❌ Ошибка при обновлении суммы');
     stateManager.clearState(chatId);
+  }
+}
+
+/**
+ * Правка даты у сохранённой записи — раньше этого нельзя было сделать вообще:
+ * дата проставлялась в момент записи и менять её было нечем.
+ */
+async function handleTransactionDateEdit(msg, userState) {
+  const chatId = msg.chat.id;
+  const text = String(msg.text || '').trim();
+  const bot = getBot();
+  const { transactionId, transactionType } = userState.data;
+  const user = msg.user;
+
+  try {
+    const dateIso = parseDateHint(text, new Date());
+    if (!dateIso) {
+      await bot.sendMessage(chatId, '📅 Не поняла дату. Напишите «28 ноября», «28.11», «вчера» или «2026-11-28».');
+      return;
+    }
+
+    const service = transactionType === 'expense' ? expenseService : incomeService;
+    const currentTransaction = await service.findById(transactionId);
+    if (!(await userCanEditTransaction(currentTransaction, user))) {
+      stateManager.clearState(chatId);
+      await bot.sendMessage(chatId, '❌ Запись не найдена или недоступна.');
+      return;
+    }
+
+    const dateField = transactionType === 'expense' ? 'expense_date' : 'income_date';
+    const updatedTransaction = await service.update(transactionId, { [dateField]: dateIso });
+
+    try {
+      if (updatedTransaction && updatedTransaction.project_id) {
+        await googleSheetsService.updateTransactionInSheet(updatedTransaction, updatedTransaction.project_id, transactionType);
+      }
+    } catch (sheetsError) {
+      logger.warn('Failed to update transaction date in Google Sheets:', sheetsError.message);
+    }
+
+    learningService.recordCorrection({
+      userId: user.id,
+      field: 'date',
+      oldValue: currentTransaction && currentTransaction[dateField],
+      newValue: dateIso,
+      stage: 'after_save',
+      transactionType,
+      transactionId
+    });
+
+    stateManager.clearState(chatId);
+    await bot.sendMessage(chatId, `✅ Дата обновлена: ${formatDateHuman(dateIso)}`);
+  } catch (error) {
+    logger.error('Error updating transaction date:', error);
+    stateManager.clearState(chatId);
+    await bot.sendMessage(chatId, '❌ Ошибка при обновлении даты');
   }
 }
 

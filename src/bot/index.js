@@ -7,6 +7,7 @@ const commandHandlers = require('./handlers/commands');
 const messageHandlers = require('./handlers/messages');
 const callbackHandlers = require('./handlers/callbacks');
 const voiceHandlers = require('./handlers/voice');
+const documentHandlers = require('./handlers/documents');
 
 // Import keyboards
 const { getMainMenuKeyboard } = require('./keyboards/reply');
@@ -107,6 +108,9 @@ async function setupBot(bot) {
 
     // Voice message handler
     bot.on('voice', withUser(voiceHandlers.handleVoice));
+
+    // Загрузка файла с операциями: CSV, Excel, PDF.
+    bot.on('document', withUser(documentHandlers.handleDocument));
     
     // Text message handler (for expense parsing)
     bot.on('text', withUser(messageHandlers.handleText));

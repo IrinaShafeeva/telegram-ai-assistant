@@ -127,6 +127,10 @@ const STATE_TYPES = {
   FB_WEEKLY_GUIDE_ADD: 'FB_WEEKLY_GUIDE_ADD',
   FB_WEEKLY_GUIDE_EDIT: 'FB_WEEKLY_GUIDE_EDIT',
   FB_CONFIRM_DELETE: 'FB_CONFIRM_DELETE',
+  // Импорт операций из файла: ждём дату проведения.
+  IMPORT_WAITING_DATE: 'IMPORT_WAITING_DATE',
+  // Правка даты у сохранённой записи.
+  EDITING_TRANSACTION_DATE: 'EDITING_TRANSACTION_DATE',
   // Inter-project transfer wizard.
   // Data carried: { sourceProjectId, targetProjectId, currency, sourceName, targetName, amount, comment }
   TRANSFER_PICK_SOURCE: 'TRANSFER_PICK_SOURCE',
