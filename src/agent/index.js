@@ -169,7 +169,7 @@ async function runAgent(input) {
       if (errors.length > 0) {
         logger.warn(`🤖 Агент: часть операций отброшена: ${errors.join('; ')}`);
       }
-      const items = rawItems.map(item => applyRules(item, text, context, today));
+      const items = rawItems.map(item => applyRules(item, text, context, today, { itemCount: rawItems.length }));
       logger.info(`🤖 Агент: ${items.length} операц. (подтверждение нужно для ${items.filter(item => item.needsConfirmation).length})`);
       return { kind: 'transactions', items, errors, meta };
     }

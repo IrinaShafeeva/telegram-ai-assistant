@@ -300,9 +300,62 @@ group('Агент: применение правил пользователя', 
     );
     assert.strictEqual(noDate.date, '2026-11-17');
   });
+
+  test('модель забыла дату, а в тексте она есть — берём из текста', () => {
+    // Ровно этот случай записался на сегодня: «такси 28 ноября 3 евро».
+    const forgotten = applyRules(
+      { type: 'expense', amount: 3, currency: 'EUR', description: 'Такси', category: 'Транспорт', project: null, date: null, confidence: 0.95 },
+      'такси 28 ноября 3 евро', context, new Date('2026-12-02T00:00:00Z')
+    );
+    assert.strictEqual(forgotten.date, '2026-11-28');
+
+    const voice = applyRules(
+      { type: 'expense', amount: 3, currency: 'EUR', description: 'Такси', category: 'Транспорт', project: null, date: null, confidence: 0.95 },
+      'вчера такси 3 евро', context, new Date('2026-12-02T00:00:00Z')
+    );
+    assert.strictEqual(voice.date, '2026-12-01');
+  });
+
+  test('одна операция: явная дата из текста выше даты модели', () => {
+    const result = applyRules(
+      { type: 'expense', amount: 3, currency: 'EUR', description: 'Такси', category: 'Транспорт', project: null, date: '2026-12-02', confidence: 0.95 },
+      'такси 28 ноября 3 евро', context, new Date('2026-12-02T00:00:00Z'), { itemCount: 1 }
+    );
+    assert.strictEqual(result.date, '2026-11-28');
+  });
+
+  test('несколько операций: у каждой своя дата от модели', () => {
+    const options = { itemCount: 2 };
+    const text = 'вчера такси 300 и сегодня кофе 200';
+    const first = applyRules(
+      { type: 'expense', amount: 300, currency: 'EUR', description: 'Такси', category: 'Транспорт', project: null, date: '2026-12-01', confidence: 0.9 },
+      text, context, new Date('2026-12-02T00:00:00Z'), options
+    );
+    const second = applyRules(
+      { type: 'expense', amount: 200, currency: 'EUR', description: 'Кофе', category: 'Еда и рестораны', project: null, date: '2026-12-02', confidence: 0.9 },
+      text, context, new Date('2026-12-02T00:00:00Z'), options
+    );
+    assert.strictEqual(first.date, '2026-12-01');
+    assert.strictEqual(second.date, '2026-12-02');
+  });
+
+  test('сумма с точкой не превращается в дату', () => {
+    const result = applyRules(
+      { type: 'expense', amount: 4.5, currency: 'EUR', description: 'Шоколад', category: null, project: null, date: null, confidence: 0.9 },
+      'шоколад 4.5', context, new Date('2026-12-02T00:00:00Z')
+    );
+    assert.strictEqual(result.date, '2026-12-02');
+  });
 });
 
 group('Агент: промт', () => {
+  test('промт объясняет, что делать с датой', () => {
+    const prompt = buildSystemPrompt({ today: new Date('2026-12-02T00:00:00Z'), primaryCurrency: 'EUR' });
+    assert.ok(prompt.includes('Сегодня: 2026-12-02'), 'в промте нет сегодняшней даты');
+    assert.ok(/date заполняй/.test(prompt), 'в промте нет правила про date');
+    assert.ok(/28 ноября/.test(prompt), 'в правиле нет примера с днём и месяцем');
+  });
+
   const prompt = buildSystemPrompt({
     projects: [{ name: 'Семейный бюджет' }, { name: 'RentaCar' }],
     categories: [{ name: 'Вкусняшки' }],
